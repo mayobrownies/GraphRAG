@@ -58,6 +58,17 @@ td, th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); 
 .prompt-group { margin-bottom:8px; }
 .prompt-group select { width:auto; min-width:180px; }
 
-/* ---- Graph Explorer: one tab button per group, the active one highlighted ---- */
-button.tab { border:1px solid var(--line); background:var(--card); padding:6px 12px; border-radius:6px; cursor:pointer; font-size:14px; }
-button.tab.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+/* ---- Graph Explorer: one tab per group (name, rename, delete), the active one highlighted ---- */
+.group-tab { display:inline-flex; align-items:center; border:1px solid var(--line); background:var(--card); border-radius:6px; font-size:14px; }
+.group-tab.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+.group-tab button { background:none; border:0; color:inherit; cursor:pointer; font:inherit; }
+.group-tab .group-name { padding:6px 4px 6px 12px; }
+.group-tab .icon { padding:6px 6px; opacity:.7; }
+.group-tab .icon:last-child { padding-right:10px; }
+.group-tab .icon:hover { opacity:1; }
+
+/* ---- In-page edit and confirm controls (components/Inline.jsx), used instead of browser dialogs ---- */
+.inline-control { display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.inline-control input[type=text] { width:auto; min-width:180px; padding:5px 8px; }
+button.small { padding:5px 10px; font-size:13px; }
+button.danger { background:var(--bad); color:#fff; border:0; border-radius:6px; cursor:pointer; }

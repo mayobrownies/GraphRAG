@@ -16,6 +16,8 @@ export default function GraphView({ nodes, edges, highlightNodes = [], highlight
   useEffect(() => {
     cy.current = cytoscape({
       container: box.current,
+      // fit() zooms a graph of one or two papers until they fill the box; cap it so labels stay readable
+      maxZoom: 1.5,
       style: [
         { selector: "node", style: { label: "data(name)", "font-size": 10, "background-color": "#2457d6", width: 18, height: 18, "text-valign": "bottom", "text-margin-y": 4 } },
         { selector: "edge", style: { label: "data(label)", "font-size": 8, width: "mapData(weight, 0.3, 1, 1, 6)", "line-color": "#c0c6d0", "curve-style": "bezier" } },
