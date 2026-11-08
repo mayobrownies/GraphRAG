@@ -4,6 +4,7 @@ import { api } from "./api";
 import Workspace from "./components/Workspace.jsx";
 import GraphExplorer from "./components/GraphExplorer.jsx";
 import Benchmarks from "./components/Benchmarks.jsx";
+import { InlineInput } from "./components/Inline.jsx";
 
 // Root component: handles Google sign-in state, the header/tabs, and holds the state shared by all tabs
 // (the paper library, the user's groups and which one is active, and the last answer's graph).
@@ -17,6 +18,7 @@ export default function App() {
   const [activeGroupId, setActiveGroupId] = useState(null);
   const [lastGraph, setLastGraph] = useState(null);
   const [nameError, setNameError] = useState("");
+  const [editingName, setEditingName] = useState(false);
   const [groupsError, setGroupsError] = useState("");
 
   // On first load: read any existing Supabase session, then subscribe to sign-in/sign-out changes.
@@ -48,12 +50,10 @@ export default function App() {
   const signIn = () =>
     supabase.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.origin } });
 
-  // Ask for a custom username (3 to 30 chars, validated by the backend) and save it.
-  // A rejected name is shown in the red banner under the header.
-  async function saveUsername() {
-    const name = window.prompt("Choose a username (3 to 30 characters)", me?.username || "");
-    if (!name) return;
-    try { await api.setUsername(name); setMe({ ...me, username: name }); setNameError(""); }
+  // Save a custom username (3 to 30 chars, validated by the backend) from the header's inline field.
+  // A rejected name is shown in the red banner under the header and the field stays open.
+  async function saveUsername(name) {
+    try { await api.setUsername(name); setMe({ ...me, username: name }); setNameError(""); setEditingName(false); }
     catch (e) { setNameError(e.message); }
   }
 
@@ -80,8 +80,15 @@ export default function App() {
             <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>{label}</button>
           ))}
         </nav>
-        <span className="muted">{display}</span>
-        <button className="link" onClick={saveUsername}>Edit username</button>
+        {editingName ? (
+          <InlineInput initial={me?.username || ""} label="Username (3 to 30 characters)" placeholder="Username"
+                       onSave={saveUsername} onCancel={() => { setEditingName(false); setNameError(""); }} />
+        ) : (
+          <>
+            <span className="muted">{display}</span>
+            <button className="link" onClick={() => setEditingName(true)}>Edit username</button>
+          </>
+        )}
         <button className="link" onClick={() => supabase.auth.signOut()}>Sign out</button>
       </header>
       {nameError && <div className="err" style={{ padding: "0 24px" }}>{nameError}</div>}
