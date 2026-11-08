@@ -2,10 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import GraphView from "./GraphView.jsx";
 import { openSource } from "./Answer.jsx";
+import { InlineConfirm, InlineInput } from "./Inline.jsx";
 
 /**
  * Graph Explorer tab: manage groups, choose which library papers belong to the active group,
  * and explore the group's paper graph (papers linked by embedding similarity).
+ *
+ * Each group is a tab with its own rename and delete buttons. Clicking a tab makes it the active
+ * group: the papers panel shows its membership and the graph loads its ready papers.
+ * New, rename and delete all happen in place inside the tab bar, never in a browser dialog.
  *
  * Props (state owned by App.jsx):
  *   docs, setDocs                 - the user's library
@@ -20,6 +25,8 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
   const [nodeId, setNodeId] = useState(null);
   const [error, setError] = useState("");
   const [showPath, setShowPath] = useState(true);
+  // The one tab-bar edit in progress: null, { kind: "new" }, or { kind: "rename" | "delete", id }
+  const [editing, setEditing] = useState(null);
 
   const groupId = activeGroup?.id;
   const members = activeGroup?.document_ids || [];
@@ -38,30 +45,31 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
   useEffect(() => { load(); }, [groupId, memberKey]);
 
   // Run a group call and surface any API error (e.g. 409 name already taken) in the error line.
+  // Returns whether it succeeded, so an inline edit stays open after a failure.
   async function attempt(fn) {
     setError("");
-    try { await fn(); } catch (e) { setError(e.message); }
+    try { await fn(); return true; } catch (e) { setError(e.message); return false; }
   }
   // Swap one group in state for the record the server returned.
   const replaceGroup = (g) => setGroups((gs) => gs.map((x) => (x.id === g.id ? g : x)));
+  const closeEdit = () => { setEditing(null); setError(""); };
+  const isEditing = (kind, id) => editing?.kind === kind && editing.id === id;
 
-  const createGroup = () => {
-    const name = window.prompt("Name for the new group");
-    if (!name?.trim()) return;
-    attempt(async () => {
-      const g = await api.createGroup(name.trim());
+  const createGroup = async (name) => {
+    const ok = await attempt(async () => {
+      const g = await api.createGroup(name);
       setGroups((gs) => [...gs, g]);
       setActiveGroupId(g.id);
     });
+    if (ok) setEditing(null);
   };
-  const renameGroup = () => {
-    const name = window.prompt("Rename group", activeGroup.name);
-    if (!name?.trim() || name.trim() === activeGroup.name) return;
-    attempt(async () => replaceGroup(await api.renameGroup(groupId, name.trim())));
+  const renameGroup = async (g, name) => {
+    const ok = name === g.name || await attempt(async () => replaceGroup(await api.renameGroup(g.id, name)));
+    if (ok) setEditing(null);
   };
-  const deleteGroup = () => {
-    if (!window.confirm(`Delete group "${activeGroup.name}"? Its papers stay in your library.`)) return;
-    attempt(async () => { await api.deleteGroup(groupId); await refreshGroups(); });
+  const deleteGroup = async (g) => {
+    const ok = await attempt(async () => { await api.deleteGroup(g.id); await refreshGroups(); });
+    if (ok) setEditing(null);
   };
 
   // Tick adds the paper to the active group, untick removes it (it stays in the library).
@@ -88,17 +96,34 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
       <section className="card">
         <h2>Groups</h2>
         <div className="row">
-          {groups.map((g) => (
-            <button key={g.id} className={`tab ${g.id === groupId ? "active" : ""}`} onClick={() => setActiveGroupId(g.id)}>{g.name}</button>
-          ))}
-          <button className="link" onClick={createGroup}>New group</button>
-          <button className="link" disabled={!activeGroup} onClick={renameGroup}>Rename</button>
-          <button className="link" disabled={!activeGroup} onClick={deleteGroup}>Delete</button>
+          {groups.map((g) => {
+            if (isEditing("rename", g.id))
+              return <InlineInput key={g.id} initial={g.name} label={`New name for ${g.name}`}
+                                  onSave={(name) => renameGroup(g, name)} onCancel={closeEdit} />;
+            if (isEditing("delete", g.id))
+              return <InlineConfirm key={g.id} message={`Delete "${g.name}"? Its papers stay in your library.`}
+                                    confirmLabel="Delete" onConfirm={() => deleteGroup(g)} onCancel={closeEdit} />;
+            return (
+              <span key={g.id} className={`group-tab ${g.id === groupId ? "active" : ""}`}>
+                <button className="group-name" aria-pressed={g.id === groupId} onClick={() => setActiveGroupId(g.id)}>{g.name}</button>
+                <button className="icon" title="Rename" aria-label={`Rename ${g.name}`}
+                        onClick={() => { setError(""); setEditing({ kind: "rename", id: g.id }); }}>✎</button>
+                <button className="icon" title="Delete" aria-label={`Delete ${g.name}`}
+                        onClick={() => { setError(""); setEditing({ kind: "delete", id: g.id }); }}>×</button>
+              </span>
+            );
+          })}
+          {editing?.kind === "new"
+            ? <InlineInput label="New group name" placeholder="Group name" saveLabel="Create"
+                           onSave={createGroup} onCancel={closeEdit} />
+            : <button className="link" onClick={() => { setError(""); setEditing({ kind: "new" }); }}>+ New group</button>}
         </div>
         {error && <div className="err">{error}</div>}
+        {!activeGroup && <p className="muted">No groups loaded yet.</p>}
       </section>
+      {activeGroup && (<>
       <section className="card">
-        <h2>Papers in "{activeGroup?.name}"</h2>
+        <h2>Papers in "{activeGroup.name}"</h2>
         <p className="muted">Tick the library papers that belong to this group. Only ready papers appear in the graph.</p>
         <table>
           <tbody>
@@ -108,7 +133,7 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
                 <tr key={d.id}>
                   <td>
                     <label>
-                      <input type="checkbox" aria-label={`${d.name} in this group`} disabled={!activeGroup}
+                      <input type="checkbox" aria-label={`${d.name} in this group`}
                              checked={inGroup} onChange={() => setMember(d.id, !inGroup)} /> {d.name}
                     </label>
                   </td>
@@ -151,6 +176,7 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
           </table>
         </section>
       )}
+      </>)}
     </>
   );
 }

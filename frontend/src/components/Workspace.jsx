@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import Answer from "./Answer.jsx";
+import { InlineConfirm } from "./Inline.jsx";
 
 /**
  * Workspace tab: upload PDFs to the library and ask questions over the active group.
@@ -28,6 +29,8 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
   const [result, setResult] = useState(null);   // last answer returned by the backend
   const [busy, setBusy] = useState(false);      // true while a question is being answered
   const [qError, setQError] = useState("");     // error from the last question, if any
+  const [duplicate, setDuplicate] = useState(null); // a file the server already has, waiting for "Replace"
+  const [deletingId, setDeletingId] = useState(null); // the row showing its inline delete confirmation
 
   // Re-fetch the library from the backend and store it in App's state.
   // Any failure is shown in the upload bar instead of crashing the page.
@@ -46,30 +49,31 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
   }, [docs]);
 
   // Handle the user choosing a PDF. Flow: upload -> refresh list. If the backend answers 409
-  // (same file hash already stored) we ask whether to replace it, and re-upload with the
-  // override flag so the old index is rebuilt. Any other error goes to the upload bar.
+  // (same file hash already stored) the upload bar offers to replace it; replacing re-uploads
+  // with the override flag so the old index is rebuilt. Any other error goes to the upload bar.
   async function upload(e) {
     const file = e.target.files[0];
     e.target.value = ""; // reset the input so choosing the same file again still fires onChange
     if (!file) return;
-    setMsg("");
+    setMsg(""); setDuplicate(null);
     try { await api.upload(file); refresh(); }
     catch (err) {
-      if (err.status === 409) {
-        setMsg(err.message);
-        if (window.confirm("This document already exists. Replace it and re-index?")) {
-          try { await api.upload(file, true); setMsg(""); refresh(); } catch (e2) { setMsg(e2.message); }
-        }
-      } else setMsg(err.message);
+      if (err.status === 409) setDuplicate(file);
+      else setMsg(err.message);
     }
   }
 
-  // Delete a paper from the library. The server also drops it from every group, so groups are
-  // re-fetched too, otherwise the Graph Explorer would still count it as a member.
+  async function replaceDuplicate() {
+    try { await api.upload(duplicate, true); setDuplicate(null); refresh(); }
+    catch (e) { setDuplicate(null); setMsg(e.message); }
+  }
+
+  // Delete a paper from the library once its row's inline confirmation is accepted. The server
+  // also drops it from every group, so groups are re-fetched too, otherwise the Graph Explorer
+  // would still count it as a member.
   async function remove(d) {
-    if (!window.confirm(`Delete "${d.name}" from your library? It is also removed from every group.`)) return;
-    try { await api.remove(d.id); await Promise.all([refresh(), refreshGroups()]); }
-    catch (e) { setMsg(e.message); }
+    try { await api.remove(d.id); setDeletingId(null); await Promise.all([refresh(), refreshGroups()]); }
+    catch (e) { setDeletingId(null); setMsg(e.message); }
   }
 
   // Send the question and the active group's id to the backend.
@@ -117,6 +121,12 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
       <section className="card upload-bar">
         <h2>Library</h2>
         <input ref={fileRef} type="file" accept="application/pdf" onChange={upload} />
+        {duplicate && (
+          <div className="row" style={{ marginTop: 8 }}>
+            <InlineConfirm message={`"${duplicate.name}" is already in your library. Replace it and re-index?`}
+                           confirmLabel="Replace" onConfirm={replaceDuplicate} onCancel={() => setDuplicate(null)} />
+          </div>
+        )}
         {msg && <div className="err">{msg}</div>}
       </section>
 
@@ -135,8 +145,15 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
                     {d.status === "failed" && <div className="err">{d.error}</div>}
                   </td>
                   <td>
-                    {d.status === "failed" && <button className="link" onClick={() => api.retry(d.id).then(refresh)}>Retry</button>}
-                    <button className="link" onClick={() => remove(d)}>Delete</button>
+                    {deletingId === d.id ? (
+                      <InlineConfirm message="Delete from your library and every group?" confirmLabel="Delete"
+                                     onConfirm={() => remove(d)} onCancel={() => setDeletingId(null)} />
+                    ) : (
+                      <>
+                        {d.status === "failed" && <button className="link" onClick={() => api.retry(d.id).then(refresh)}>Retry</button>}
+                        <button className="link" onClick={() => setDeletingId(d.id)}>Delete</button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}

@@ -76,6 +76,31 @@ describe("Workspace", () => {
     expect(screen.getAllByText("Delete").length).toBe(3);
   });
 
+  it("deletes a paper only after its row's confirmation, then reloads library and groups", async () => {
+    api.remove.mockResolvedValue(null);
+    api.groups.mockResolvedValue([G1]);
+    renderWorkspace([G1]);
+    fireEvent.click(screen.getAllByText("Delete")[1]);
+    expect(screen.getByText("Delete from your library and every group?")).toBeTruthy();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(api.remove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByText("Delete")[1]);
+    fireEvent.click(screen.getAllByText("Delete").find((b) => b.className.includes("danger")));
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith("2"));
+    await waitFor(() => expect(api.groups).toHaveBeenCalled());
+  });
+
+  it("offers to replace a duplicate upload in the page and re-uploads with override", async () => {
+    const file = new File(["%PDF-1.7"], "ready.pdf", { type: "application/pdf" });
+    api.upload.mockRejectedValueOnce(Object.assign(new Error("Duplicate"), { status: 409 })).mockResolvedValueOnce({});
+    const { container } = renderWorkspace([G1]);
+    fireEvent.change(container.querySelector("input[type=file]"), { target: { files: [file] } });
+    expect(await screen.findByText(/"ready.pdf" is already in your library/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Replace"));
+    await waitFor(() => expect(api.upload).toHaveBeenLastCalledWith(file, true));
+    await waitFor(() => expect(screen.queryByText(/is already in your library/)).toBeNull());
+  });
+
   it("asks over the active group and renders answer, sources and graph path", async () => {
     api.query.mockResolvedValue({
       answer: "Metformin treats type 2 diabetes.", support: "partial", no_context: false,
@@ -104,21 +129,52 @@ describe("Workspace", () => {
 });
 
 describe("GraphExplorer", () => {
-  it("creates a group and makes it active", async () => {
+  it("creates a group in place and makes it active", async () => {
     api.createGroup.mockResolvedValue({ id: "g3", name: "Medical research", document_ids: [] });
-    vi.spyOn(window, "prompt").mockReturnValue("Medical research");
     renderExplorer([G1]);
-    fireEvent.click(screen.getByText("New group"));
+    fireEvent.click(screen.getByText("+ New group"));
+    const field = screen.getByLabelText("New group name");
+    expect(screen.getByText("Create").disabled).toBe(true);
+    fireEvent.change(field, { target: { value: "  Medical research " } });
+    fireEvent.keyDown(field, { key: "Enter" });
     expect(await screen.findByText('Papers in "Medical research"')).toBeTruthy();
     expect(api.createGroup).toHaveBeenCalledWith("Medical research");
+    expect(screen.queryByLabelText("New group name")).toBeNull();
   });
 
-  it("shows API errors such as a taken group name", async () => {
-    api.createGroup.mockRejectedValue(new Error("A group with that name already exists"));
-    vi.spyOn(window, "prompt").mockReturnValue("Group 1");
+  it("keeps the field open and shows the error when the name is taken", async () => {
+    api.createGroup.mockRejectedValue(new Error("You already have a group with that name"));
     renderExplorer([G1]);
-    fireEvent.click(screen.getByText("New group"));
-    expect(await screen.findByText("A group with that name already exists")).toBeTruthy();
+    fireEvent.click(screen.getByText("+ New group"));
+    fireEvent.change(screen.getByLabelText("New group name"), { target: { value: "Group 1" } });
+    fireEvent.click(screen.getByText("Create"));
+    expect(await screen.findByText("You already have a group with that name")).toBeTruthy();
+    expect(screen.getByLabelText("New group name")).toBeTruthy();
+    fireEvent.keyDown(screen.getByLabelText("New group name"), { key: "Escape" });
+    expect(screen.queryByLabelText("New group name")).toBeNull();
+  });
+
+  it("renames the group whose rename button was clicked, not the active one", async () => {
+    api.renameGroup.mockResolvedValue({ ...EMPTY, name: "AI papers" });
+    renderExplorer([G1, EMPTY]);
+    fireEvent.click(screen.getByLabelText("Rename AI research"));
+    const field = screen.getByLabelText("New name for AI research");
+    expect(field.value).toBe("AI research");
+    fireEvent.change(field, { target: { value: "AI papers" } });
+    fireEvent.click(screen.getByText("Save"));
+    expect(await screen.findByText("AI papers")).toBeTruthy();
+    expect(api.renameGroup).toHaveBeenCalledWith("g2", "AI papers");
+    expect(screen.getByText('Papers in "Group 1"')).toBeTruthy();
+  });
+
+  it("selecting a group shows its papers and loads its graph", async () => {
+    renderExplorer([G1, EMPTY]);
+    await waitFor(() => expect(api.groupGraph).toHaveBeenLastCalledWith("g1", ""));
+    fireEvent.click(screen.getByText("AI research"));
+    expect(screen.getByText('Papers in "AI research"')).toBeTruthy();
+    expect(screen.getByLabelText("bad.pdf in this group").checked).toBe(true);
+    expect(screen.getByLabelText("ready.pdf in this group").checked).toBe(false);
+    await waitFor(() => expect(api.groupGraph).toHaveBeenLastCalledWith("g2", ""));
   });
 
   it("adds and removes papers, with the checkbox following the returned group", async () => {
@@ -155,13 +211,14 @@ describe("GraphExplorer", () => {
     expect(screen.getByText("Remove from group")).toBeTruthy();
   });
 
-  it("deletes a group only after confirming, then reloads groups", async () => {
+  it("deletes a group only after the in-place confirmation, then reloads groups", async () => {
     api.groups.mockResolvedValue([{ id: "g9", name: "Group 1", document_ids: [] }]);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     renderExplorer([EMPTY]);
-    fireEvent.click(screen.getByText("Delete"));
-    expect(confirm.mock.calls[0][0]).toMatch(/papers stay in your library/);
+    fireEvent.click(screen.getByLabelText("Delete AI research"));
+    expect(screen.getByText(/Its papers stay in your library/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Cancel"));
     expect(api.deleteGroup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("Delete AI research"));
     fireEvent.click(screen.getByText("Delete"));
     await waitFor(() => expect(api.deleteGroup).toHaveBeenCalledWith("g2"));
     expect(await screen.findByText('Papers in "Group 1"')).toBeTruthy();
