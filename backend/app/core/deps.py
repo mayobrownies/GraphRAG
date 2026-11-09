@@ -8,6 +8,7 @@ from fastapi import Request
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
 from app.services.jobs import JobManager
+from app.repositories.graph_store import GraphStore
 
 
 def get_document_db(request: Request) -> DocumentDB:
@@ -20,3 +21,5 @@ def get_document_store(request: Request) -> DocumentStore:
 
 def get_jobs(request: Request) -> JobManager:
     return request.app.state.jobs
+def get_graph_store(request: Request) -> GraphStore:
+    return request.app.state.graph_store
