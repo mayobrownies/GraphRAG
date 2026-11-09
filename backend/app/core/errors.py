@@ -28,7 +28,11 @@ class JobCancelled(Exception):
     pass
 
 
+
 # Profiles
+class GroupNameTaken(Exception):
+    # The (owner_id, name) constraint rejected a second group with the same name
+    pass
 
 
 class UsernameTaken(Exception):
