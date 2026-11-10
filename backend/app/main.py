@@ -14,12 +14,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.memory import InMemorySaver
+from qdrant_client import AsyncQdrantClient
 from supabase import acreate_client
 
 from app.core.config import get_settings
 from app.models import Models
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
+from app.repositories.vector_store import VectorStore
 from app.routers import documents
 from app.services.jobs import JobManager
 from app.repositories.graph_store import GraphStore
@@ -36,6 +38,7 @@ async def lifespan(app: FastAPI):
         for name in (
             "supabase_url", "supabase_secret_key", "supabase_storage_bucket",
             "neo4j_uri", "neo4j_username", "neo4j_password",
+            "qdrant_url",
             "ollama_base_url", "ollama_llm_model", "ollama_embed_model",
         )
         if not getattr(settings, name)
@@ -62,7 +65,10 @@ async def lifespan(app: FastAPI):
     )
     await app.state.graph_store.create_constraints()
 
-    # Qdrant: create the client and make sure the collection exists here (vector owner)
+    # Local Qdrant has no API key; compose sets it to "", which the client must receive as None
+    qdrant = AsyncQdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key or None)
+    app.state.vector_store = VectorStore(qdrant, settings.qdrant_collection)
+    await app.state.vector_store.create_collection(settings.ollama_embed_dimensions)
 
     # No job survives a restart, so anything still 'processing' has stopped
     stuck = await app.state.document_db.fail_stuck()
@@ -73,6 +79,7 @@ async def lifespan(app: FastAPI):
 
     # Jobs first: a stopping job may still update its document's status through Supabase
     await app.state.jobs.shutdown()
+    await qdrant.close()
     await app.state.graph_store.close()
     await supabase.postgrest.aclose()
 

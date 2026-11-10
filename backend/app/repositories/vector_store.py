@@ -1,7 +1,7 @@
 """
 Qdrant
 Create the collection with the embedding size passed in by the caller, upsert chunk vectors with a payload
-(doc_id, chunk_id, page, account, text), search filtered by doc ids, and delete by doc id
+(doc_id, chunk_id, page, account, text), search filtered by account and doc ids, and delete by doc id
 Point ids are random UUIDs (Qdrant only accepts UUIDs or ints), so a retry must delete the doc id before inserting again
 """
 
@@ -50,6 +50,14 @@ class VectorStore:
 
     async def create_collection(self, vector_size: int) -> bool:
         if await self.client.collection_exists(self.collection):
+            # Qdrant can't resize a collection, so stop at startup instead of failing on the first insert
+            info = await self.client.get_collection(self.collection)
+            existing_size = info.config.params.vectors.size
+            if existing_size != vector_size:
+                raise ValueError(
+                    f"Qdrant collection '{self.collection}' has vectors of size {existing_size}, "
+                    f"but the embedding size is {vector_size}"
+                )
             return False
         await self.client.create_collection(
             collection_name=self.collection,
@@ -94,14 +102,22 @@ class VectorStore:
         )
         return result.status == UpdateStatus.COMPLETED
 
-    async def search(self, query_vector: list[float], doc_ids: list[str], limit: int) -> list[SearchResult]:
+    async def search(
+        self, query_vector: list[float], account: str, doc_ids: list[str], limit: int
+    ) -> list[SearchResult]:
         # Never search without a doc filter, so results stay within the allowed documents
+        # The account filter is a second check, in case a caller ever passes another user's doc id
         if not doc_ids:
             return []
         response = await self.client.query_points(
             collection_name=self.collection,
             query=query_vector,
-            query_filter=Filter(must=[FieldCondition(key="doc_id", match=MatchAny(any=doc_ids))]),
+            query_filter=Filter(
+                must=[
+                    FieldCondition(key="account", match=MatchValue(value=account)),
+                    FieldCondition(key="doc_id", match=MatchAny(any=doc_ids)),
+                ]
+            ),
             limit=limit,
             with_payload=True,
         )
