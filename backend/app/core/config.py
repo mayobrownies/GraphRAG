@@ -46,6 +46,9 @@ class Settings(BaseSettings):
 
     # Tuning
     max_upload_mb: int = 20
+    # Longest chunk in characters; must fit the embedding model's context, since embed uses truncate=False
+    chunk_max_chars: int = 2000
+    embed_batch_size: int = 16
     # Lifetime of a download link for a source PDF
     signed_url_expires_s: int = 300
 

@@ -20,6 +20,11 @@ class InvalidCursor(ValueError):
     pass
 
 
+class InvalidPdf(Exception):
+    # The PDF can't be indexed; the message is written for the user and is shown on the failed document
+    pass
+
+
 # Jobs
 
 
