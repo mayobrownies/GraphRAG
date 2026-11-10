@@ -23,6 +23,7 @@ from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
 from app.repositories.vector_store import VectorStore
 from app.routers import documents
+from app.services.ingestion import Ingestion
 from app.services.jobs import JobManager
 from app.repositories.graph_store import GraphStore
 from app.routers import documents, groups
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    # Only this app's loggers use LOG_LEVEL; libraries stay at WARNING so request logs don't flood the output
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("app").setLevel(settings.log_level.upper())
     missing = [
         name
         for name in (
@@ -69,6 +73,15 @@ async def lifespan(app: FastAPI):
     qdrant = AsyncQdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key or None)
     app.state.vector_store = VectorStore(qdrant, settings.qdrant_collection)
     await app.state.vector_store.create_collection(settings.ollama_embed_dimensions)
+
+    app.state.ingestion = Ingestion(
+        app.state.document_db,
+        app.state.document_store,
+        app.state.vector_store,
+        app.state.graph_store,
+        app.state.models,
+        settings.embed_batch_size,
+    )
 
     # No job survives a restart, so anything still 'processing' has stopped
     stuck = await app.state.document_db.fail_stuck()

@@ -9,6 +9,7 @@ from app.models import Models
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
 from app.repositories.vector_store import VectorStore
+from app.services.ingestion import Ingestion
 from app.services.jobs import JobManager
 from app.repositories.graph_store import GraphStore
 
@@ -33,3 +34,7 @@ def get_models(request: Request) -> Models:
 
 def get_vector_store(request: Request) -> VectorStore:
     return request.app.state.vector_store
+
+
+def get_ingestion(request: Request) -> Ingestion:
+    return request.app.state.ingestion
