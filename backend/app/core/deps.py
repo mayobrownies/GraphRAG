@@ -8,6 +8,7 @@ from fastapi import Request
 from app.models import Models
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
+from app.repositories.vector_store import VectorStore
 from app.services.jobs import JobManager
 from app.repositories.graph_store import GraphStore
 
@@ -28,3 +29,7 @@ def get_graph_store(request: Request) -> GraphStore:
 
 def get_models(request: Request) -> Models:
     return request.app.state.models
+
+
+def get_vector_store(request: Request) -> VectorStore:
+    return request.app.state.vector_store
