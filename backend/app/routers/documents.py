@@ -15,16 +15,30 @@ Download returns a short-lived signed URL, so the browser fetches the PDF from S
 Each body lists its steps as comments and ends in a 501 until implemented; auth still runs first, so a missing token is 401
 """
 
+from hashlib import sha256
+from uuid import uuid4
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
 from app.core.auth import current_user
 from app.core.config import Settings, get_settings
-from app.core.deps import get_document_db, get_document_store
-from app.core.errors import InvalidCursor
+from app.core.deps import (
+    get_document_db,
+    get_document_store,
+    get_graph_store,
+    get_ingestion,
+    get_jobs,
+    get_vector_store,
+)
+from app.core.errors import DuplicateDocument, InvalidCursor
 from app.repositories.document_db import MAX_PAGE_SIZE, DocumentDB, DocumentRow, DocumentStatus
 from app.repositories.document_store import DocumentStore
+from app.repositories.graph_store import GraphStore
+from app.repositories.vector_store import VectorStore
 from app.schemas.auth import User
 from app.schemas.documents import DocumentList, DocumentRecord, SignedUrl
+from app.services.ingestion import Ingestion
+from app.services.jobs import JobManager
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -47,6 +61,21 @@ async def find_own(db: DocumentDB, doc_id: str, user: User) -> DocumentRow:
     return row
 
 
+async def read_pdf(file: UploadFile, settings: Settings) -> bytes:
+    # One byte past the limit is enough to know it's too big, without loading a huge file into memory
+    data = await file.read(settings.max_upload_bytes + 1)
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"PDFs can be at most {settings.max_upload_mb} MB")
+    # The content type comes from the browser, so also check the file really starts like a PDF
+    if file.content_type != "application/pdf" or not data.startswith(b"%PDF-"):
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Only PDF files can be uploaded")
+    return data
+
+
+def start_ingestion(jobs: JobManager, ingestion: Ingestion, doc_id: str, user: User) -> None:
+    jobs.start(doc_id, lambda job: ingestion.run(job, user.id))
+
+
 @router.post(
     "",
     status_code=status.HTTP_202_ACCEPTED,
@@ -56,20 +85,42 @@ async def upload_document(
     file: UploadFile = File(...),
     override: bool = Form(False),
     user: User = Depends(current_user),
+    db: DocumentDB = Depends(get_document_db),
+    store: DocumentStore = Depends(get_document_store),
+    jobs: JobManager = Depends(get_jobs),
+    ingestion: Ingestion = Depends(get_ingestion),
+    settings: Settings = Depends(get_settings),
 ) -> DocumentRecord:
-    # TODO: blocked on ingestion.py (the work that jobs.start runs for a doc_id)
-    # 1. Read the file; over settings.max_upload_bytes -> 413, not a PDF (content type and %PDF- header) -> 415
-    # 2. sha256 of the bytes
-    # 3. db.find_duplicate(sha256, user.id)
-    #    - own copy, override: store.replace(dup.storage_path, data), db.update(dup.id, "processing", name=, sha256=),
-    #      start ingestion for dup.id, return it (202)
-    #    - own copy, no override -> 409 with the existing document
-    # 4. New document: doc_id = uuid4, path = DocumentStore.path_for(doc_id, user.id), store.upload(path, data)
-    # 5. db.create(doc_id, user.id, file.filename, sha256, path)
-    #    DuplicateDocument (an upload raced past step 3) -> store.delete(path), 409
-    # 6. Start ingestion for doc_id in the background; return the 'processing' record (202)
-    #    The UI polls GET /documents/{id} for progress
-    raise not_implemented()
+    data = await read_pdf(file, settings)
+    file_hash = sha256(data).hexdigest()
+    # Paper names can't be blank, and the browser's filename isn't guaranteed
+    name = (file.filename or "").strip() or "document.pdf"
+
+    duplicate = await db.find_duplicate(file_hash, user.id)
+    if duplicate and not override:
+        existing = DocumentRecord.model_validate(duplicate).model_dump(mode="json")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=existing)
+    if duplicate:
+        # Same hash means the stored PDF is already identical, so only the index is rebuilt
+        # Cancel first, or the old job could finish and mark the document 'ready' during the update
+        await jobs.cancel(duplicate.id)
+        await db.update(duplicate.id, "processing", name=name, sha256=file_hash)
+        start_ingestion(jobs, ingestion, duplicate.id, user)
+        return DocumentRecord.model_validate(await find_own(db, duplicate.id, user))
+
+    doc_id = str(uuid4())
+    path = DocumentStore.path_for(doc_id, user.id)
+    await store.upload(path, data)
+    try:
+        row = await db.create(doc_id, user.id, name, file_hash, path)
+    except DuplicateDocument as error:
+        # Two uploads of the same PDF raced past the check above, and the database's unique rule rejected this one
+        await store.delete(path)
+        raise HTTPException(status.HTTP_409_CONFLICT, "This PDF is already in your library") from error
+
+    # The UI polls the document list for progress
+    start_ingestion(jobs, ingestion, doc_id, user)
+    return DocumentRecord.model_validate(row)
 
 
 @router.get("", responses={status.HTTP_400_BAD_REQUEST: {"description": "Invalid cursor"}})
@@ -139,17 +190,25 @@ async def replace_document(
 
 
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT, responses=NOT_FOUND)
-async def delete_document(doc_id: str, user: User = Depends(current_user)) -> None:
-    # TODO: blocked on the Neo4j and Qdrant clients in main.py (jobs.cancel and graph_store.delete_document exist)
-    #       Step 2 could ship alone, but the whole route lands together in one change
-    # 1. find_visible(db, doc_id, user) -> 404 otherwise
-    # 2. Global document: db.hide(user.id, doc_id) and stop; shared data is untouched
-    # 3. Own document: cancel any running job for doc_id
-    # 4. Remove its vectors (vector_store.delete(doc_id)) and graph evidence (graph_store.delete_document)
-    #    Ownership was checked in step 1, so deleting by doc_id alone is safe here
-    # 4. store.delete(row.storage_path), then db.delete(doc_id, user.id) last, which also removes it from every group
-    #    The row goes last so a failure part-way still leaves a document the user can delete again
-    raise not_implemented()
+async def delete_document(
+    doc_id: str,
+    user: User = Depends(current_user),
+    db: DocumentDB = Depends(get_document_db),
+    store: DocumentStore = Depends(get_document_store),
+    vectors: VectorStore = Depends(get_vector_store),
+    graph: GraphStore = Depends(get_graph_store),
+    jobs: JobManager = Depends(get_jobs),
+) -> None:
+    row = await find_own(db, doc_id, user)
+    # Waits until any running job has stopped, so it can't write after the cleanup below
+    await jobs.cancel(row.id)
+    # find_own checked ownership, so deleting vectors by doc id alone is safe
+    await vectors.delete(row.id)
+    await graph.delete_document(user.id, row.id)
+    await store.delete(row.storage_path)
+    # The row goes last, which also removes it from every group
+    # If an earlier step fails, the document still exists and the user can delete it again
+    await db.delete(row.id, user.id)
 
 
 @router.get("/{doc_id}/download", responses=NOT_FOUND)
