@@ -5,6 +5,7 @@ Tests replace these with fakes through app.dependency_overrides
 
 from fastapi import Request
 
+from app.models import Models
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
 from app.services.jobs import JobManager
@@ -23,3 +24,7 @@ def get_jobs(request: Request) -> JobManager:
     return request.app.state.jobs
 def get_graph_store(request: Request) -> GraphStore:
     return request.app.state.graph_store
+
+
+def get_models(request: Request) -> Models:
+    return request.app.state.models

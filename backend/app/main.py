@@ -13,9 +13,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from langgraph.checkpoint.memory import InMemorySaver
 from supabase import acreate_client
 
 from app.core.config import get_settings
+from app.models import Models
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
 from app.routers import documents
@@ -34,6 +36,7 @@ async def lifespan(app: FastAPI):
         for name in (
             "supabase_url", "supabase_secret_key", "supabase_storage_bucket",
             "neo4j_uri", "neo4j_username", "neo4j_password",
+            "ollama_base_url", "ollama_llm_model", "ollama_embed_model",
         )
         if not getattr(settings, name)
     ]
@@ -45,6 +48,14 @@ async def lifespan(app: FastAPI):
     app.state.document_db = DocumentDB(supabase)
     app.state.document_store = DocumentStore(supabase, settings.supabase_storage_bucket)
     app.state.jobs = JobManager()
+    # InMemorySaver: chat history is lost on restart and is per process, like JobManager
+    app.state.models = Models.create(
+        settings.ollama_base_url,
+        settings.ollama_llm_model,
+        settings.ollama_embed_model,
+        settings.ollama_embed_dimensions,
+        InMemorySaver(),
+    )
 
     app.state.graph_store = GraphStore.connect(
         settings.neo4j_uri, settings.neo4j_username, settings.neo4j_password, settings.neo4j_database or "neo4j"
