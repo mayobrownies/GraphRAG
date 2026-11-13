@@ -4,7 +4,7 @@ and document_db marks any document stuck in 'processing' from a crash as 'failed
 One JobManager runs ingestion jobs; on shutdown it stops them before the Supabase client closes
 Set up logging and register the error handlers from errors.py
 CORS: allow only the origins in config (CORS_ORIGINS)
-Register the documents and groups routers under the /api prefix (nginx forwards /api/ to the backend)
+Register the documents, groups and query routers under the /api prefix (nginx forwards /api/ to the backend)
 GET /health returns {"status": "ok"} for Render's health check (or which ever service we end up using)
 """
 
@@ -22,11 +22,10 @@ from app.models import Models
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
 from app.repositories.vector_store import VectorStore
-from app.routers import documents
 from app.services.ingestion import Ingestion
 from app.services.jobs import JobManager
 from app.repositories.graph_store import GraphStore
-from app.routers import documents, groups
+from app.routers import documents, groups, query
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +108,7 @@ app.add_middleware(
 
 app.include_router(documents.router, prefix="/api")
 app.include_router(groups.router, prefix="/api")
+app.include_router(query.router, prefix="/api")
 
 
 @app.get("/health")
