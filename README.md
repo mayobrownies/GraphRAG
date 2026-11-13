@@ -16,15 +16,33 @@ The SRS and SDD are in `docs/`. Where they disagree with the code (for example, 
 | Library and groups (`repositories/document_db.py`) | Done. Owner-only reads, keyset pagination, duplicate detection by sha256, status updates, groups and membership, profiles and usernames. |
 | PDF storage (`repositories/document_store.py`) | Done. Upload, replace, download, delete, signed URLs. |
 | Paper graph (`graph_schema.py`, `repositories/graph_store.py`) | Done. Unit tests in `test_graph_store.py`. Live Neo4j tests in `test_graph_store_integration.py` run in CI (`neo4j.yml`) and are skipped locally unless `NEO4J_TEST_*` is set. |
-| Chunk vectors (`repositories/vector_store.py`) | Done. Collection setup, insert, search filtered by doc ids, delete by doc id. |
+| Chunk vectors (`repositories/vector_store.py`) | Done. Collection setup with a size check, insert, search filtered by account and doc ids, delete by doc id. |
 | Models (`models.py`) | Done. `chat` runs a LangChain agent, with in-memory checkpointer history when given a `thread_id`. `embed` uses the Ollama client and raises on text over the model's context length. |
-| `GET /api/documents`, `GET /api/documents/{id}`, `GET /api/documents/{id}/download` | Done. |
+| `/api/documents` (`routers/documents.py`) | Done: upload, list, get, retry, replace, delete, download. See [Documents](#documents). Retry and replace are unit-tested only and haven't been run against live services yet. |
+| Ingestion (`services/ingestion.py`, `jobs.py`, `pdf_parser.py`) | Done. Background jobs, one per document, in memory in a single process. |
 | `/api/groups` (`routers/groups.py`) | Done. See [Groups](#groups). |
-| `POST /api/documents`, `POST .../retry`, `PUT .../{id}`, `DELETE .../{id}` | Return `501`. Each handler lists its planned steps in comments. They wait on `services/jobs.py`. |
-| `routers/account.py`, `routers/query.py` | Docstrings only. Not registered in `main.py`. |
-| `services/` (ingestion, jobs, pdf_parser, extraction, retrieval, generation) | Docstrings only. |
-| Startup (`main.py`) | Connects Supabase and Neo4j (and creates the Neo4j constraints), builds the models, then marks stuck `processing` documents as `failed`. Qdrant is not wired yet. |
-| Frontend | Built against the current API: library (Workspace tab), groups and the paper graph (Graph Explorer tab), questions and benchmarks over the active group. Tests run against mocked API responses. `/api/me`, `/api/query` and `/api/benchmark` don't exist yet, so the username, Ask and Compare calls fail until they land. |
+| `POST /api/query` (`routers/query.py`, `services/retrieval.py`, `generation.py`) | Done. Answers from the group's `ready` papers, with cited sources and the graph path used. |
+| `routers/account.py` (`/api/me`), `/api/benchmark` | Not started. `account.py` is a docstring and isn't registered in `main.py`; there's no benchmark route. |
+| `services/extraction.py` | Docstring only, from the SDD's entity graph. The current graph doesn't use it. |
+| Startup (`main.py`) | Connects Supabase, Neo4j (creating its constraints) and Qdrant (creating the collection), builds the models and the job manager, then marks stuck `processing` documents as `failed`. |
+| Frontend | Built against the current API: library (Workspace tab), groups and the paper graph (Graph Explorer tab), questions and benchmarks over the active group. Tests run against mocked API responses. `/api/me` and `/api/benchmark` don't exist yet, so the username and Compare calls fail until they land. |
+
+## Documents
+
+- Each user sees only their own documents; anything else is a 404.
+- Upload, retry and replace return `202` with the document in `processing`. Indexing runs in the background, and the UI polls the list for `stage` (progress) and the final `ready` or `failed`.
+- Indexing: read the PDF from storage, split it into chunks, embed them, write the chunks to Qdrant, add the paper to the graph, then mark it `ready`. `ready` is written last, so retrieval never sees a half-indexed paper. On failure, partial data is removed and the document is marked `failed` with a short `error`.
+- Starting a new job for a document (retry, replace, override) or deleting it cancels the old job first, so the old job can't write afterwards.
+
+| Endpoint | Does |
+| --- | --- |
+| `POST /api/documents` (multipart `file`, optional `override`) | Upload a PDF (max `MAX_UPLOAD_MB`, otherwise 413; not a PDF, 415). If the user already has the same file (same sha256), returns 409 with that document in `detail`; with `override=true` it re-indexes that document instead. |
+| `GET /api/documents?status=&search=&limit=50&cursor=` | The library, newest first. Pass `next_cursor` back as `cursor` for the next page. |
+| `GET /api/documents/{id}` | One document |
+| `POST /api/documents/{id}/retry` | Re-index a `failed` document; anything else is 409 |
+| `PUT /api/documents/{id}` (multipart `file`) | Replace the PDF, keeping the same id (and group memberships), then re-index. 409 if another of the user's documents is the same file. If storage fails, the old file stays and the document is marked `failed`. |
+| `DELETE /api/documents/{id}` | Remove the chunks, the graph node, the stored PDF, then the row, which also removes it from every group (204) |
+| `GET /api/documents/{id}/download` | A short-lived signed URL (`SIGNED_URL_EXPIRES_S`) to the stored PDF |
 
 ## Groups
 
@@ -58,7 +76,7 @@ Defined in `backend/app/graph_schema.py` and `backend/app/repositories/graph_sto
 
 Groups live only in Postgres. The graph doesn't know about them: a group's graph is `graph()` over the group's ready papers.
 
-Qdrant chunk payloads hold `doc_id, chunk_id, page, account, text`. Search always filters by `doc_id`.
+Qdrant chunk payloads hold `doc_id, chunk_id, page, account, text`, with keyword indexes on `doc_id` and `account`. Search always filters by both. Point ids are `uuid5(POINT_NAMESPACE, chunk_id)`, so indexing a chunk again overwrites its point; ingestion still deletes a document's points first, because a new version of a PDF can have fewer chunks. Never change `POINT_NAMESPACE`.
 
 ## Data model (Supabase)
 
@@ -80,19 +98,19 @@ Databases created before groups still have the global corpus. Rerunning `schema.
     frontend/   React 18 + Vite + Cytoscape UI; nginx in Docker, Netlify in deployment
     supabase/   schema.sql
     docs/       SRS and SDD (.docx)
-    .github/    CI workflows and pull request template
+    .github/    CI workflows
     docker-compose.yaml, render.yaml, netlify.toml
 
 The backend is layered as routers -> services -> repositories:
 
     backend/app/
-      main.py          lifespan (Supabase clients, models, fail stuck jobs), CORS, router registration, /health
+      main.py          lifespan (Supabase, Neo4j and Qdrant clients, models, job manager, fail stuck jobs), CORS, router registration, /health
       models.py        chat (LangChain agent with checkpointer memory) and embed (Ollama client)
       graph_schema.py  Paper input type, name normalization, MIN_WEIGHT
       core/            config (settings), auth (current_user), deps (repository dependencies), errors
-      schemas/         API shapes: auth.User, documents (DocumentRecord, DocumentList, SignedUrl), groups (GroupRecord, PaperGraph)
-      routers/         documents (partly done), groups, account and query (stubs)
-      services/        ingestion pipeline, jobs, PDF parsing, extraction, retrieval, generation (stubs)
+      schemas/         API shapes: auth.User, documents (DocumentRecord, DocumentList, SignedUrl), groups (GroupRecord, PaperGraph), query (AnswerResponse)
+      routers/         documents, groups, query; account (stub)
+      services/        ingestion, jobs, pdf_parser, retrieval, generation; extraction (stub)
       repositories/    graph_store (Neo4j), vector_store (Qdrant), document_store (Supabase Storage), document_db (Supabase Postgres)
     backend/scripts/
       check_neo4j.py   connectivity check; --init-schema creates the constraints
@@ -112,7 +130,7 @@ Settings are read from the environment first, then from `ProjectCode/.env`, whic
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_JWKS_URL`, `SUPABASE_STORAGE_BUCKET` | backend |
 | `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | frontend build |
 
-The backend won't start without `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET`, `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `OLLAMA_BASE_URL`, `OLLAMA_LLM_MODEL` and `OLLAMA_EMBED_MODEL`.
+The backend won't start without `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET`, `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `QDRANT_URL`, `OLLAMA_BASE_URL`, `OLLAMA_LLM_MODEL` and `OLLAMA_EMBED_MODEL`.
 
 Tuning values with defaults: `MAX_UPLOAD_MB=20`, `SIGNED_URL_EXPIRES_S=300`, `OLLAMA_EMBED_DIMENSIONS=1024` (the maximum for `qwen3-embedding:0.6b`; the Qdrant collection must use the same size).
 
@@ -126,7 +144,7 @@ Tuning values with defaults: `MAX_UPLOAD_MB=20`, `SIGNED_URL_EXPIRES_S=300`, `OL
 
 ## Development and tests
 
-    cd backend && pip install -r requirements-dev.txt && pytest       # unit tests; live Neo4j tests skip
+    cd backend && pip install -r requirements-dev.txt && pytest       # unit tests; live Neo4j and Supabase tests skip
     cd backend && uvicorn app.main:app --reload                       # API on localhost:8000
     cd backend && python -m scripts.check_neo4j [--init-schema]       # check the Neo4j credentials in .env
     cd frontend && npm install && npm run dev                         # UI on localhost:3000, proxies /api to :8000
@@ -134,9 +152,11 @@ Tuning values with defaults: `MAX_UPLOAD_MB=20`, `SIGNED_URL_EXPIRES_S=300`, `OL
 
 To run the live Neo4j tests (`-m integration`), set `NEO4J_TEST_URI`, `NEO4J_TEST_USERNAME`, `NEO4J_TEST_PASSWORD` and, optionally, `NEO4J_TEST_DATABASE`. The tests tag their data with a random prefix and delete it afterwards.
 
+To run the live Supabase tests, set `SUPABASE_TEST_URL`, `SUPABASE_TEST_KEY` and `SUPABASE_TEST_BUCKET` to a separate test project (with `schema.sql` applied and a private bucket), never the main one.
+
 ## Workflow and CI
 
-Work on a branch and open a pull request into `main` using the template.
+Work on a branch and open a pull request into `main`.
 
 - `.github/workflows/ci.yml` runs on every PR and on pushes to `main`: backend `pytest`, then frontend lint, tests and build.
 - `.github/workflows/neo4j.yml` runs the graph tests against a `neo4j:5.26-community` service on PRs that touch `backend/`.
