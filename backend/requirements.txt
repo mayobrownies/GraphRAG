@@ -7,9 +7,10 @@ PyJWT[crypto]>=2.8
 supabase>=2.4
 neo4j>=5.19
 qdrant-client>=1.10
-ollama>=0.4
-langchain-core>=0.2
-langchain-ollama>=0.1
+ollama>=0.6
+langchain>=1.0
+langchain-core>=1.0
+langchain-ollama>=1.0
 langchain-text-splitters>=0.2
 pypdf>=4.2
 

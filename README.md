@@ -17,13 +17,13 @@ The SRS and SDD are in `docs/`. Where they disagree with the code (for example, 
 | PDF storage (`repositories/document_store.py`) | Done. Upload, replace, download, delete, signed URLs. |
 | Paper graph (`graph_schema.py`, `repositories/graph_store.py`) | Done. Unit tests in `test_graph_store.py`. Live Neo4j tests in `test_graph_store_integration.py` run in CI (`neo4j.yml`) and are skipped locally unless `NEO4J_TEST_*` is set. |
 | Chunk vectors (`repositories/vector_store.py`) | Done. Collection setup, insert, search filtered by doc ids, delete by doc id. |
-| Ollama client (`models.py`) | Done. `chat` and `embed`. |
+| Models (`models.py`) | Done. `chat` runs a LangChain agent, with in-memory checkpointer history when given a `thread_id`. `embed` uses the Ollama client and raises on text over the model's context length. |
 | `GET /api/documents`, `GET /api/documents/{id}`, `GET /api/documents/{id}/download` | Done. |
 | `/api/groups` (`routers/groups.py`) | Done. See [Groups](#groups). |
 | `POST /api/documents`, `POST .../retry`, `PUT .../{id}`, `DELETE .../{id}` | Return `501`. Each handler lists its planned steps in comments. They wait on `services/jobs.py`. |
 | `routers/account.py`, `routers/query.py` | Docstrings only. Not registered in `main.py`. |
 | `services/` (ingestion, jobs, pdf_parser, extraction, retrieval, generation) | Docstrings only. |
-| Startup (`main.py`) | Connects Supabase and Neo4j (and creates the Neo4j constraints), then marks stuck `processing` documents as `failed`. Qdrant and Ollama are not wired yet. |
+| Startup (`main.py`) | Connects Supabase and Neo4j (and creates the Neo4j constraints), builds the models, then marks stuck `processing` documents as `failed`. Qdrant is not wired yet. |
 | Frontend | Built against the current API: library (Workspace tab), groups and the paper graph (Graph Explorer tab), questions and benchmarks over the active group. Tests run against mocked API responses. `/api/me`, `/api/query` and `/api/benchmark` don't exist yet, so the username, Ask and Compare calls fail until they land. |
 
 ## Groups
@@ -86,8 +86,8 @@ Databases created before groups still have the global corpus. Rerunning `schema.
 The backend is layered as routers -> services -> repositories:
 
     backend/app/
-      main.py          lifespan (Supabase clients, fail stuck jobs), CORS, router registration, /health
-      models.py        Ollama client: chat and embed
+      main.py          lifespan (Supabase clients, models, fail stuck jobs), CORS, router registration, /health
+      models.py        chat (LangChain agent with checkpointer memory) and embed (Ollama client)
       graph_schema.py  Paper input type, name normalization, MIN_WEIGHT
       core/            config (settings), auth (current_user), deps (repository dependencies), errors
       schemas/         API shapes: auth.User, documents (DocumentRecord, DocumentList, SignedUrl), groups (GroupRecord, PaperGraph)
@@ -112,9 +112,9 @@ Settings are read from the environment first, then from `ProjectCode/.env`, whic
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_JWKS_URL`, `SUPABASE_STORAGE_BUCKET` | backend |
 | `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | frontend build |
 
-The backend won't start without `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET`, `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD`.
+The backend won't start without `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET`, `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `OLLAMA_BASE_URL`, `OLLAMA_LLM_MODEL` and `OLLAMA_EMBED_MODEL`.
 
-Tuning values with defaults: `MAX_UPLOAD_MB=20`, `SIGNED_URL_EXPIRES_S=300`.
+Tuning values with defaults: `MAX_UPLOAD_MB=20`, `SIGNED_URL_EXPIRES_S=300`, `OLLAMA_EMBED_DIMENSIONS=1024` (the maximum for `qwen3-embedding:0.6b`; the Qdrant collection must use the same size).
 
 ## Setup
 

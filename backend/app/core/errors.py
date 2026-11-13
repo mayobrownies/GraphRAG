@@ -20,15 +20,24 @@ class InvalidCursor(ValueError):
     pass
 
 
-# Groups
-
-
-class GroupNameTaken(Exception):
-    # The (owner_id, name) constraint rejected a second group with the same name
+class InvalidPdf(Exception):
+    # The PDF can't be indexed; the message is written for the user and is shown on the failed document
     pass
 
 
+# Jobs
+
+
+class JobCancelled(Exception):
+    # The document was deleted or replaced while its job was running; the job stops before its next write
+    pass
+
+
+
 # Profiles
+class GroupNameTaken(Exception):
+    # The (owner_id, name) constraint rejected a second group with the same name
+    pass
 
 
 class UsernameTaken(Exception):
