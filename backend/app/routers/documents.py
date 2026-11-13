@@ -12,7 +12,8 @@ Upload, retry and replace all end by handing the doc_id to ingestion; this route
 Delete is the only route that cleans the vector and graph stores
 override: when the user already owns this PDF, re-index that same document instead of returning 409
 Download returns a short-lived signed URL, so the browser fetches the PDF from Supabase Storage, not through the API
-Each body lists its steps as comments and ends in a 501 until implemented; auth still runs first, so a missing token is 401
+Retry only restarts a 'failed' document; replace swaps the PDF under the same doc_id and storage path, then re-indexes it
+Auth runs before anything else, so a missing token is always 401
 """
 
 from hashlib import sha256
@@ -49,10 +50,6 @@ BAD_FILE = {
 }
 
 
-def not_implemented() -> HTTPException:
-    return HTTPException(status.HTTP_501_NOT_IMPLEMENTED, "Not implemented")
-
-
 async def find_own(db: DocumentDB, doc_id: str, user: User) -> DocumentRow:
     # One 404 for unknown, invalid and other users' ids, so nothing reveals that a document exists
     row = await db.get(doc_id, user.id)
@@ -70,6 +67,11 @@ async def read_pdf(file: UploadFile, settings: Settings) -> bytes:
     if file.content_type != "application/pdf" or not data.startswith(b"%PDF-"):
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Only PDF files can be uploaded")
     return data
+
+
+def pdf_name(file: UploadFile) -> str:
+    # Paper names can't be blank, and the browser's filename isn't guaranteed
+    return (file.filename or "").strip() or "document.pdf"
 
 
 def start_ingestion(jobs: JobManager, ingestion: Ingestion, doc_id: str, user: User) -> None:
@@ -93,8 +95,7 @@ async def upload_document(
 ) -> DocumentRecord:
     data = await read_pdf(file, settings)
     file_hash = sha256(data).hexdigest()
-    # Paper names can't be blank, and the browser's filename isn't guaranteed
-    name = (file.filename or "").strip() or "document.pdf"
+    name = pdf_name(file)
 
     duplicate = await db.find_duplicate(file_hash, user.id)
     if duplicate and not override:
@@ -155,13 +156,22 @@ async def get_document(
     status_code=status.HTTP_202_ACCEPTED,
     responses={**NOT_FOUND, status.HTTP_409_CONFLICT: {"description": "Document is not 'failed'"}},
 )
-async def retry_document(doc_id: str, user: User = Depends(current_user)) -> DocumentRecord:
-    # TODO: blocked on ingestion.py (the work that jobs.start runs for a doc_id)
-    # 1. find_visible(db, doc_id, user, Scope.OWN) -> 404 otherwise, so global documents can't be retried
-    # 2. Status not 'failed' -> 409 (a processing document already has a job; a ready one has nothing to retry)
-    # 3. db.update(doc_id, "processing"), which clears the old stage and error
-    # 4. Start ingestion for doc_id with the same doc_id and stored PDF; return the refreshed record (202)
-    raise not_implemented()
+async def retry_document(
+    doc_id: str,
+    user: User = Depends(current_user),
+    db: DocumentDB = Depends(get_document_db),
+    jobs: JobManager = Depends(get_jobs),
+    ingestion: Ingestion = Depends(get_ingestion),
+) -> DocumentRecord:
+    row = await find_own(db, doc_id, user)
+    # A processing document already has a job, and a ready one has nothing to retry
+    if row.status != DocumentStatus.FAILED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only failed documents can be retried")
+    # A new status clears the old stage and error, so the UI stops showing the last failure
+    await db.update(row.id, "processing")
+    # Same doc_id and stored PDF; ingestion clears any partial vectors and graph data from the failed run
+    start_ingestion(jobs, ingestion, row.id, user)
+    return DocumentRecord.model_validate(await find_own(db, row.id, user))
 
 
 @router.put(
@@ -177,16 +187,48 @@ async def replace_document(
     doc_id: str,
     file: UploadFile = File(...),
     user: User = Depends(current_user),
+    db: DocumentDB = Depends(get_document_db),
+    store: DocumentStore = Depends(get_document_store),
+    jobs: JobManager = Depends(get_jobs),
+    ingestion: Ingestion = Depends(get_ingestion),
+    settings: Settings = Depends(get_settings),
 ) -> DocumentRecord:
-    # TODO: blocked on ingestion.py; jobs.start already cancels the old job and waits for it to stop
-    # 1. Read and check the file as in upload (413, 415); sha256 of the bytes
-    # 2. find_own(db, doc_id, user) -> 404 otherwise
-    # 3. db.update(doc_id, "processing", name=file.filename, sha256=); DuplicateDocument -> 409
-    #    Marking processing first keeps the document out of retrieval while it changes
-    # 4. store.replace(row.storage_path, data); same doc_id and path
-    # 5. Start ingestion for doc_id; it cancels any old job and clears the old vectors and graph revision
-    #    Return the refreshed record (202)
-    raise not_implemented()
+    # Every check that can reject the request runs before anything changes
+    data = await read_pdf(file, settings)
+    row = await find_own(db, doc_id, user)
+    file_hash = sha256(data).hexdigest()
+    duplicate = await db.find_duplicate(file_hash, user.id)
+    if duplicate and duplicate.id != row.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This PDF is already in your library")
+    # Kept before the update below, to decide on the file swap and to restore the row if it fails
+    old_name, old_hash, old_status = row.name, row.sha256, row.status
+
+    # Cancel first, or the old job could finish and mark the document 'ready' during the replace
+    await jobs.cancel(row.id)
+    try:
+        # 'processing' before the file changes keeps the document out of retrieval meanwhile
+        await db.update(row.id, "processing", name=pdf_name(file), sha256=file_hash)
+    except DuplicateDocument as error:
+        # Another request stored the same PDF after the check above; the row is unchanged
+        # Restart the job cancelled above, so a document that was mid-indexing doesn't stay 'processing' forever
+        if old_status == DocumentStatus.PROCESSING:
+            start_ingestion(jobs, ingestion, row.id, user)
+        raise HTTPException(status.HTTP_409_CONFLICT, "This PDF is already in your library") from error
+
+    # Same hash means the stored file is already identical, so only the index is rebuilt
+    if file_hash != old_hash:
+        try:
+            await store.replace(row.storage_path, data)
+        except Exception:
+            # Storage still holds the old file, so put back its name and hash and let the user retry
+            await db.update(
+                row.id, "failed", error="Replacing the file failed. Try again.", name=old_name, sha256=old_hash
+            )
+            raise
+
+    # Same doc_id and path; ingestion clears the old vectors and starts a new graph revision
+    start_ingestion(jobs, ingestion, row.id, user)
+    return DocumentRecord.model_validate(await find_own(db, row.id, user))
 
 
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT, responses=NOT_FOUND)
