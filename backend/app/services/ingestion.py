@@ -91,7 +91,7 @@ class Ingestion:
         embeddings = await self._embed(job, chunks)
 
         await self._set_stage(job, "Saving chunks")
-        # Point ids are random, so a retry must clear the old points first
+        # Re-inserting a chunk overwrites its point, but a replaced PDF may have fewer chunks, so clear the old ones first
         job.check()
         await self.vectors.delete(doc_id)
         job.check()
