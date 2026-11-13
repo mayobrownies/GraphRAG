@@ -1,7 +1,9 @@
+from uuid import uuid5
+
 import pytest
 from qdrant_client import AsyncQdrantClient
 
-from app.repositories.vector_store import ChunkVector, VectorStore
+from app.repositories.vector_store import POINT_NAMESPACE, ChunkVector, VectorStore
 
 
 def chunk(doc_id: str, chunk_id: str, vector: list[float], account: str = "user-1") -> ChunkVector:
@@ -47,6 +49,19 @@ async def test_create_collection_rejects_a_different_vector_size(store):
 async def test_insert_returns_one_id_per_chunk(store):
     ids = await store.insert([chunk("doc-a", "a1", [1, 0, 0]), chunk("doc-a", "a2", [0, 1, 0])])
     assert len(ids) == 2 and len(set(ids)) == 2
+    assert await count(store) == 2
+
+
+async def test_point_ids_come_from_the_chunk_id(store):
+    ids = await store.insert([chunk("doc-a", "a1", [1, 0, 0])])
+    assert ids == [str(uuid5(POINT_NAMESPACE, "a1"))]
+
+
+async def test_inserting_the_same_chunks_again_overwrites_them(store):
+    chunks = [chunk("doc-a", "a1", [1, 0, 0]), chunk("doc-a", "a2", [0, 1, 0])]
+    first = await store.insert(chunks)
+    second = await store.insert(chunks)
+    assert first == second
     assert await count(store) == 2
 
 

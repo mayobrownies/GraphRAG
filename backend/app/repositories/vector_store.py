@@ -2,11 +2,12 @@
 Qdrant
 Create the collection with the embedding size passed in by the caller, upsert chunk vectors with a payload
 (doc_id, chunk_id, page, account, text), search filtered by account and doc ids, and delete by doc id
-Point ids are random UUIDs (Qdrant only accepts UUIDs or ints), so a retry must delete the doc id before inserting again
+Point ids are uuid5 of the chunk id (Qdrant only accepts UUIDs or ints), so inserting a chunk again overwrites its point
+That doesn't remove chunks a new version of the PDF no longer has, so re-indexing still deletes the doc id first
 """
 
 from dataclasses import dataclass
-from uuid import uuid4
+from uuid import UUID, uuid5
 
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import (
@@ -21,6 +22,14 @@ from qdrant_client.models import (
     UpdateStatus,
     VectorParams,
 )
+
+# Fixed forever: a different namespace gives every chunk a new id, orphaning the points already stored
+POINT_NAMESPACE = UUID("5edd2974-d8ab-4e23-bdb1-d09f59189824")
+
+
+def point_id(chunk_id: str) -> str:
+    # The same chunk always gets the same point id
+    return str(uuid5(POINT_NAMESPACE, chunk_id))
 
 
 @dataclass
@@ -74,7 +83,7 @@ class VectorStore:
     async def insert(self, chunks: list[ChunkVector]) -> list[str]:
         if not chunks:
             return []
-        ids = [str(uuid4()) for _ in chunks]
+        ids = [point_id(chunk.chunk_id) for chunk in chunks]
         points = [
             PointStruct(
                 id=point_id,
