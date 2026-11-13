@@ -128,6 +128,38 @@ describe("Workspace", () => {
   });
 });
 
+describe("GraphExplorer load errors", () => {
+  it("keeps a failed library load visible after + New group and Cancel", async () => {
+    api.documents.mockRejectedValue(new Error("NetworkError when attempting to fetch resource."));
+    renderExplorer([G1]);
+    expect(await screen.findByText(/Could not load your library/)).toBeTruthy();
+    fireEvent.click(screen.getByText("+ New group"));
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.getByText(/Could not load your library/)).toBeTruthy();
+  });
+
+  it("keeps a failed graph load visible after + New group and Cancel", async () => {
+    api.groupGraph.mockRejectedValue(new Error("NetworkError when attempting to fetch resource."));
+    renderExplorer([G1]);
+    expect(await screen.findByText(/Could not load the graph/)).toBeTruthy();
+    fireEvent.click(screen.getByText("+ New group"));
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.getByText(/Could not load the graph/)).toBeTruthy();
+  });
+});
+
+describe("Workspace prompt box", () => {
+  it("starts one line tall", () => {
+    renderWorkspace([G1]);
+    expect(screen.getByPlaceholderText(/Ask about the papers/).getAttribute("rows")).toBe("1");
+  });
+
+  it("right-aligns the State column", () => {
+    renderWorkspace([G1]);
+    expect(screen.getByText("State").className).toContain("state");
+  });
+});
+
 describe("GraphExplorer", () => {
   it("creates a group in place and makes it active", async () => {
     api.createGroup.mockResolvedValue({ id: "g3", name: "Medical research", document_ids: [] });

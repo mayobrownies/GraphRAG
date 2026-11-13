@@ -23,7 +23,11 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
   const [search, setSearch] = useState("");
   const [graph, setGraph] = useState({ nodes: [], edges: [] });
   const [nodeId, setNodeId] = useState(null);
-  const [error, setError] = useState("");
+  // Errors are kept per source. A shared message used to be wiped by "+ New group" and Cancel,
+  // so a failed library or graph load seemed to vanish when the user touched the group controls.
+  const [actionError, setActionError] = useState("");  // group and membership actions (409 name taken, ...)
+  const [docsError, setDocsError] = useState("");      // loading the library
+  const [graphError, setGraphError] = useState("");    // loading the paper graph
   const [showPath, setShowPath] = useState(true);
   // The one tab-bar edit in progress: null, { kind: "new" }, or { kind: "rename" | "delete", id }
   const [editing, setEditing] = useState(null);
@@ -33,26 +37,26 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
   const memberKey = members.join(",");
 
   // Load the library so the papers panel is current even if the Workspace tab was never opened.
-  useEffect(() => { api.documents().then(setDocs).catch((e) => setError(e.message)); }, []);
+  useEffect(() => { api.documents().then((d) => { setDocs(d); setDocsError(""); }).catch((e) => setDocsError(e.message)); }, []);
 
   async function load() {
     if (!groupId) return;
-    setError("");
+    setGraphError("");
     try { setGraph(await api.groupGraph(groupId, search)); setNodeId(null); }
-    catch (e) { setError(e.message); }
+    catch (e) { setGraphError(e.message); }
   }
   // Reload whenever the active group or its membership changes.
   useEffect(() => { load(); }, [groupId, memberKey]);
 
-  // Run a group call and surface any API error (e.g. 409 name already taken) in the error line.
+  // Run a group call and surface any API error (e.g. 409 name already taken) under the Groups card.
   // Returns whether it succeeded, so an inline edit stays open after a failure.
   async function attempt(fn) {
-    setError("");
-    try { await fn(); return true; } catch (e) { setError(e.message); return false; }
+    setActionError("");
+    try { await fn(); return true; } catch (e) { setActionError(e.message); return false; }
   }
   // Swap one group in state for the record the server returned.
   const replaceGroup = (g) => setGroups((gs) => gs.map((x) => (x.id === g.id ? g : x)));
-  const closeEdit = () => { setEditing(null); setError(""); };
+  const closeEdit = () => { setEditing(null); setActionError(""); };
   const isEditing = (kind, id) => editing?.kind === kind && editing.id === id;
 
   const createGroup = async (name) => {
@@ -107,24 +111,29 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
               <span key={g.id} className={`group-tab ${g.id === groupId ? "active" : ""}`}>
                 <button className="group-name" aria-pressed={g.id === groupId} onClick={() => setActiveGroupId(g.id)}>{g.name}</button>
                 <button className="icon" title="Rename" aria-label={`Rename ${g.name}`}
-                        onClick={() => { setError(""); setEditing({ kind: "rename", id: g.id }); }}>✎</button>
+                        onClick={() => { setActionError(""); setEditing({ kind: "rename", id: g.id }); }}>✎</button>
                 <button className="icon" title="Delete" aria-label={`Delete ${g.name}`}
-                        onClick={() => { setError(""); setEditing({ kind: "delete", id: g.id }); }}>×</button>
+                        onClick={() => { setActionError(""); setEditing({ kind: "delete", id: g.id }); }}>×</button>
               </span>
             );
           })}
           {editing?.kind === "new"
             ? <InlineInput label="New group name" placeholder="Group name" saveLabel="Create"
                            onSave={createGroup} onCancel={closeEdit} />
-            : <button className="link" onClick={() => { setError(""); setEditing({ kind: "new" }); }}>+ New group</button>}
+            : <button className="link" onClick={() => { setActionError(""); setEditing({ kind: "new" }); }}>+ New group</button>}
         </div>
-        {error && <div className="err">{error}</div>}
-        {!activeGroup && <p className="muted">No groups loaded yet.</p>}
+        {actionError && <div className="err">{actionError}</div>}
+        {!activeGroup && (
+          <p className="muted">
+            No groups loaded yet. <button className="link" onClick={refreshGroups}>Retry</button>
+          </p>
+        )}
       </section>
       {activeGroup && (<>
       <section className="card">
         <h2>Papers in "{activeGroup.name}"</h2>
         <p className="muted">Tick the library papers that belong to this group. Only ready papers appear in the graph.</p>
+        {docsError && <div className="err">Could not load your library: {docsError}</div>}
         <table>
           <tbody>
             {docs.map((d) => {
@@ -137,7 +146,7 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
                              checked={inGroup} onChange={() => setMember(d.id, !inGroup)} /> {d.name}
                     </label>
                   </td>
-                  <td><span className={`badge ${d.status}`}>{d.status}</span></td>
+                  <td className="state"><span className={`badge ${d.status}`}>{d.status}</span></td>
                 </tr>
               );
             })}
@@ -153,6 +162,7 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
           <button className="primary" onClick={load}>Apply</button>
           <label className="muted"><input type="checkbox" checked={showPath} onChange={(e) => setShowPath(e.target.checked)} /> Highlight last answer path</label>
         </div>
+        {graphError && <div className="err">Could not load the graph: {graphError}</div>}
         <GraphView nodes={graph.nodes} edges={graph.edges}
                    highlightNodes={hl ? hl.paths.flatMap((p) => p.nodes) : []}
                    highlightEdges={hl ? hl.paths.flatMap((p) => p.rels) : []}
