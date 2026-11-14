@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
 import Answer from "./Answer.jsx";
 import { InlineConfirm } from "./Inline.jsx";
@@ -24,6 +24,7 @@ import { InlineConfirm } from "./Inline.jsx";
  */
 export default function Workspace({ docs, setDocs, groups, activeGroup, setActiveGroupId, refreshGroups, setLastGraph }) {
   const fileRef = useRef(null);            // hidden handle on the file input (kept for future use)
+  const promptRef = useRef(null);          // the prompt textarea, resized to fit its text
   const [msg, setMsg] = useState("");          // upload / list error shown in the upload bar
   const [question, setQuestion] = useState(""); // current text in the prompt box
   const [result, setResult] = useState(null);   // last answer returned by the backend
@@ -35,6 +36,16 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
   // Re-fetch the library from the backend and store it in App's state.
   // Any failure is shown in the upload bar instead of crashing the page.
   const refresh = () => api.documents().then(setDocs).catch((e) => setMsg(e.message));
+
+  // Grow the prompt box with its text: one line when empty, taller as the question wraps or gains
+  // line breaks. CSS max-height caps it, and past that the box scrolls. Height is reset to 'auto'
+  // first so it can also shrink when text is deleted.
+  useLayoutEffect(() => {
+    const el = promptRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight}px`;
+  }, [question]);
 
   // Load the list once when the tab first opens.
   useEffect(() => { refresh(); }, []);
@@ -134,12 +145,12 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
       <section className="card pane docs-pane">
         <div className="scroll">
           <table>
-            <thead><tr><th>Name</th><th>State</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th className="state">State</th><th></th></tr></thead>
             <tbody>
               {docs.map((d) => (
                 <tr key={d.id}>
                   <td>{d.name}</td>
-                  <td>
+                  <td className="state">
                     <span className={`badge ${d.status}`}>{d.status}</span>
                     {d.status === "processing" && <div className="muted">{d.stage}</div>}
                     {d.status === "failed" && <div className="err">{d.error}</div>}
@@ -185,7 +196,8 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
         </div>
         <div className="prompt-row">
           <textarea
-            rows={2}
+            ref={promptRef}
+            rows={1}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={onPromptKeyDown}
