@@ -17,9 +17,10 @@ import { InlineConfirm, InlineInput } from "./Inline.jsx";
  *   groups, setGroups             - the user's groups; membership calls return the updated group
  *   activeGroup, setActiveGroupId - the group being edited/explored
  *   refreshGroups                 - re-fetches groups (after deleting one the server may create "Group 1")
- *   highlight                     - the last answer's graph, whose paths can be highlighted
+ *   lastAnswer                    - the Workspace's last question and answer ({ asked, groupId, result }) or null;
+ *                                   the papers it cited, and the graph links it followed, can be highlighted
  */
-export default function GraphExplorer({ docs, setDocs, groups, setGroups, activeGroup, setActiveGroupId, refreshGroups, highlight }) {
+export default function GraphExplorer({ docs, setDocs, groups, setGroups, activeGroup, setActiveGroupId, refreshGroups, lastAnswer }) {
   const [search, setSearch] = useState("");
   const [graph, setGraph] = useState({ nodes: [], edges: [] });
   const [nodeId, setNodeId] = useState(null);
@@ -80,7 +81,20 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
   const setMember = (docId, inGroup) =>
     attempt(async () => replaceGroup(await (inGroup ? api.addToGroup : api.removeFromGroup)(groupId, docId)));
 
-  const hl = useMemo(() => (showPath && highlight ? highlight : null), [showPath, highlight]);
+  // The last answer, if it was asked over this group: every paper it cited is highlighted, plus the
+  // graph links retrieval followed to reach papers through the graph. An answer built only from
+  // direct matches has no links, so highlighting just the links would often show nothing.
+  const answerHere = lastAnswer && lastAnswer.groupId === groupId ? lastAnswer : null;
+  const hl = useMemo(() => {
+    if (!showPath || !answerHere) return { nodes: [], edges: [] };
+    const { sources = [], graph: g } = answerHere.result;
+    const paths = g?.paths || [];
+    return {
+      nodes: [...new Set([...sources.map((s) => s.doc_id), ...paths.flatMap((p) => p.nodes)])],
+      edges: paths.flatMap((p) => p.rels),
+    };
+  }, [showPath, answerHere]);
+  const cited = new Set(hl.nodes);
 
   // Details of the clicked paper: its name and its links in the current graph, strongest first.
   const node = graph.nodes.find((n) => n.doc_id === nodeId);
@@ -146,7 +160,10 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
                              checked={inGroup} onChange={() => setMember(d.id, !inGroup)} /> {d.name}
                     </label>
                   </td>
-                  <td className="state"><span className={`badge ${d.status}`}>{d.status}</span></td>
+                  <td className="state">
+                    <span className={`badge ${d.status}`}>{d.status}</span>
+                    <button className="link" onClick={() => openSource(d.id)}>Open PDF</button>
+                  </td>
                 </tr>
               );
             })}
@@ -160,32 +177,48 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
           <input type="text" style={{ maxWidth: 320 }} placeholder="Search papers" value={search}
                  onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} />
           <button className="primary" onClick={load}>Apply</button>
-          <label className="muted"><input type="checkbox" checked={showPath} onChange={(e) => setShowPath(e.target.checked)} /> Highlight last answer path</label>
+          <label className="muted"><input type="checkbox" checked={showPath} onChange={(e) => setShowPath(e.target.checked)} /> Highlight last answer's papers</label>
         </div>
+        {showPath && answerHere && (
+          <p className="muted hl-note">
+            <span className="hl-swatch" aria-hidden="true" /> {hl.nodes.length} paper(s) cited by the last answer
+            {hl.edges.length > 0 && `, ${hl.edges.length} graph link(s) it followed`}: "{answerHere.asked}"
+          </p>
+        )}
         {graphError && <div className="err">Could not load the graph: {graphError}</div>}
-        <GraphView nodes={graph.nodes} edges={graph.edges}
-                   highlightNodes={hl ? hl.paths.flatMap((p) => p.nodes) : []}
-                   highlightEdges={hl ? hl.paths.flatMap((p) => p.rels) : []}
-                   onSelect={setNodeId} />
-        <p className="muted">{graph.nodes.length} papers, {graph.edges.length} links. Click a paper to inspect it.</p>
+        <div className={`graph-layout ${node ? "with-panel" : ""}`}>
+          <GraphView nodes={graph.nodes} edges={graph.edges}
+                     highlightNodes={hl.nodes} highlightEdges={hl.edges}
+                     selectedId={nodeId} onSelect={setNodeId} onOpen={(id) => openSource(id)} />
+          {node && (
+            <aside className="paper-panel" aria-label={`Details for ${node.name}`}>
+              <div className="panel-head">
+                <h3>{node.name}</h3>
+                <button className="icon" title="Close" aria-label="Close paper details" onClick={() => setNodeId(null)}>×</button>
+              </div>
+              {cited.has(node.doc_id) && <p className="muted">Cited by the last answer</p>}
+              <div className="row">
+                <button className="primary small" onClick={() => openSource(node.doc_id)}>Open PDF</button>
+                <button className="link" onClick={() => setMember(node.doc_id, false)}>Remove from group</button>
+              </div>
+              <h4>Linked papers ({links.length})</h4>
+              {links.length === 0 && <p className="muted">No linked papers in this graph.</p>}
+              <table className="links">
+                <thead><tr><th>Paper</th><th className="num">Weight</th></tr></thead>
+                <tbody>
+                  {links.map((l) => (
+                    <tr key={l.id}>
+                      <td><button className="link" title="Select this paper" onClick={() => setNodeId(l.id)}>{l.name}</button></td>
+                      <td className="num">{l.weight.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </aside>
+          )}
+        </div>
+        <p className="muted">{graph.nodes.length} papers, {graph.edges.length} links. Click a paper to see its links, double-click to open its PDF.</p>
       </section>
-      {node && (
-        <section className="card">
-          <h2>{node.name}</h2>
-          <div className="row">
-            <button className="link" onClick={() => openSource(node.doc_id)}>Open PDF</button>
-            <button className="link" onClick={() => setMember(node.doc_id, false)}>Remove from group</button>
-          </div>
-          {links.length === 0 && <p className="muted">No linked papers in this graph.</p>}
-          <table>
-            <tbody>
-              {links.map((l) => (
-                <tr key={l.id}><td>{l.name}</td><td>{l.weight.toFixed(2)}</td></tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
       </>)}
     </>
   );

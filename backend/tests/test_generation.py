@@ -5,7 +5,9 @@ import pytest
 
 from app.models import Models
 from app.schemas.groups import PaperNode
-from app.services.generation import GraphHop, InvalidGenerationResponse, RetrievedPassage, generate_answer
+from app.services.generation import (
+    DRAFT_SCHEMA, GraphHop, InvalidGenerationResponse, RetrievedPassage, generate_answer,
+)
 
 
 def passage(doc_id="a", chunk_id="c1", *, text="The trial enrolled 40 adults.", via=None):
@@ -48,7 +50,8 @@ async def test_uses_real_page_and_cites_in_display_order_without_memory(models):
     ]
     assert result.support == "full" and not result.no_context
     assert result.graph.paths == []
-    assert models.chat.await_args.kwargs == {}
+    # No thread_id (no memory), and the reply is constrained to the draft's JSON schema
+    assert models.chat.await_args.kwargs == {"schema": DRAFT_SCHEMA}
 
 
 async def test_partial_answer_returns_only_graph_paths_that_led_to_cited_passages(models):
@@ -104,3 +107,11 @@ async def test_prompt_keeps_ranked_evidence_bounded_and_deduplicated(models):
     assert payload["question"] == "How many participants?"
     assert [row["paper"] for row in payload["passages"]] == ["Paper a", *(f"Paper {i}" for i in range(6))]
     assert all(len(row["text"]) <= 1_800 for row in payload["passages"])
+
+
+async def test_long_snippet_is_cut_at_a_space_and_marked(models):
+    models.chat.return_value = model_output("full", ("Claim.", ["E1"]))
+    result = await generate_answer(models, "Question?", [passage(text="word " * 500)])
+    snippet = result.sources[0].snippet
+    assert len(snippet) <= 1_800
+    assert snippet.endswith("word…")

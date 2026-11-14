@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
-import Answer from "./Answer.jsx";
+import Answer, { openSource } from "./Answer.jsx";
 import { InlineConfirm } from "./Inline.jsx";
 
 /**
@@ -20,17 +20,18 @@ import { InlineConfirm } from "./Inline.jsx";
  *   activeGroup      - the group questions are asked over
  *   setActiveGroupId - switches the active group
  *   refreshGroups    - re-fetches groups (deleting a paper removes it from every group)
- *   setLastGraph     - hands the latest answer's graph to the Graph Explorer so it can highlight the path
+ *   qa, setQa        - the prompt text and the last question's answer: { question, asked, groupId, busy,
+ *                      error, result }. Held by App so the answer survives a tab switch, and so the
+ *                      Graph Explorer can highlight the papers it cited
  */
-export default function Workspace({ docs, setDocs, groups, activeGroup, setActiveGroupId, refreshGroups, setLastGraph }) {
+export default function Workspace({ docs, setDocs, groups, activeGroup, setActiveGroupId, refreshGroups, qa, setQa }) {
   const fileRef = useRef(null);            // hidden handle on the file input (kept for future use)
   const promptRef = useRef(null);          // the prompt textarea, resized to fit its text
   const [msg, setMsg] = useState("");          // upload / list error shown in the upload bar
-  const [question, setQuestion] = useState(""); // current text in the prompt box
-  const [result, setResult] = useState(null);   // last answer returned by the backend
-  const [busy, setBusy] = useState(false);      // true while a question is being answered
-  const [qError, setQError] = useState("");     // error from the last question, if any
-  const [duplicate, setDuplicate] = useState(null); // a file the server already has, waiting for "Replace"
+  const { question, busy, result, error: qError } = qa;
+  const setQuestion = (text) => setQa((s) => ({ ...s, question: text }));
+  const [duplicates, setDuplicates] = useState([]); // files the server already has, each waiting for "Replace" or "Cancel"
+  const [uploading, setUploading] = useState("");   // progress line while a batch of files is uploading
   const [deletingId, setDeletingId] = useState(null); // the row showing its inline delete confirmation
 
   // Re-fetch the library from the backend and store it in App's state.
@@ -59,24 +60,39 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
     return () => clearInterval(t);
   }, [docs]);
 
-  // Handle the user choosing a PDF. Flow: upload -> refresh list. If the backend answers 409
-  // (same file hash already stored) the upload bar offers to replace it; replacing re-uploads
-  // with the override flag so the old index is rebuilt. Any other error goes to the upload bar.
+  // Handle the user choosing one or more PDFs. Files upload one at a time, in the order picked;
+  // each upload returns as soon as the file is stored, and indexing runs on the server, so this
+  // is quick. The list refreshes after each file so rows appear as they land. A 409 (same file
+  // hash already stored) queues the file so the upload bar can offer to replace it; replacing
+  // re-uploads with the override flag so the old index is rebuilt. Other errors are listed per file.
   async function upload(e) {
-    const file = e.target.files[0];
-    e.target.value = ""; // reset the input so choosing the same file again still fires onChange
-    if (!file) return;
-    setMsg(""); setDuplicate(null);
-    try { await api.upload(file); refresh(); }
-    catch (err) {
-      if (err.status === 409) setDuplicate(file);
-      else setMsg(err.message);
+    const files = Array.from(e.target.files);
+    e.target.value = ""; // reset the input so choosing the same files again still fires onChange
+    if (files.length === 0) return;
+    setMsg(""); setDuplicates([]);
+    const found = [];
+    const errors = [];
+    for (const [i, file] of files.entries()) {
+      setUploading(files.length > 1 ? `Uploading ${i + 1} of ${files.length}: ${file.name}` : `Uploading ${file.name}`);
+      try { await api.upload(file); refresh(); }
+      catch (err) {
+        if (err.status === 409) found.push(file);
+        else errors.push(files.length > 1 ? `${file.name}: ${err.message}` : err.message);
+      }
     }
+    setUploading("");
+    setDuplicates(found);
+    setMsg(errors.join("\n"));
   }
 
+  // Answer the first queued duplicate; the next one (if any) is shown after it.
+  const nextDuplicate = () => setDuplicates((list) => list.slice(1));
+
   async function replaceDuplicate() {
-    try { await api.upload(duplicate, true); setDuplicate(null); refresh(); }
-    catch (e) { setDuplicate(null); setMsg(e.message); }
+    const file = duplicates[0];
+    try { await api.upload(file, true); refresh(); }
+    catch (e) { setMsg((m) => [m, `${file.name}: ${e.message}`].filter(Boolean).join("\n")); }
+    nextDuplicate();
   }
 
   // Delete a paper from the library once its row's inline confirmation is accepted. The server
@@ -88,15 +104,16 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
   }
 
   // Send the question and the active group's id to the backend.
-  // Clears the previous answer first so stale results never sit next to a new question, then
-  // stores the new answer and passes its graph up so the Graph Explorer can highlight the path.
+  // Clears the previous answer first so stale results never sit next to a new question. The state
+  // lives in App, so switching tabs while waiting still delivers the answer.
   async function ask() {
-    setBusy(true); setQError(""); setResult(null);
+    const asked = question.trim();
+    const groupId = activeGroup.id;
+    setQa((s) => ({ ...s, busy: true, error: "", result: null, asked, groupId }));
     try {
-      const r = await api.query(question, activeGroup.id);
-      setResult(r); setLastGraph(r.graph);
-    } catch (e) { setQError(e.message); }
-    setBusy(false);
+      const r = await api.query(asked, groupId);
+      setQa((s) => ({ ...s, busy: false, result: r }));
+    } catch (e) { setQa((s) => ({ ...s, busy: false, error: e.message })); }
   }
 
   // Keyboard shortcut for the prompt box: Enter sends the question, Shift+Enter inserts a
@@ -131,14 +148,19 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
       {/* 1. Upload bar: fixed height at the top */}
       <section className="card upload-bar">
         <h2>Library</h2>
-        <input ref={fileRef} type="file" accept="application/pdf" onChange={upload} />
-        {duplicate && (
+        <input ref={fileRef} type="file" accept="application/pdf" multiple disabled={Boolean(uploading)} onChange={upload} />
+        {uploading && <div className="muted" style={{ marginTop: 6 }}>{uploading}</div>}
+        {duplicates.length > 0 && (
           <div className="row" style={{ marginTop: 8 }}>
-            <InlineConfirm message={`"${duplicate.name}" is already in your library. Replace it and re-index?`}
-                           confirmLabel="Replace" onConfirm={replaceDuplicate} onCancel={() => setDuplicate(null)} />
+            {/* key remounts the control for each file, so its busy state never carries over */}
+            <InlineConfirm key={`${duplicates.length}-${duplicates[0].name}`}
+                           message={`"${duplicates[0].name}" is already in your library. Replace it and re-index?`
+                             + (duplicates.length > 1 ? ` (${duplicates.length} duplicates left)` : "")}
+                           confirmLabel="Replace" onConfirm={replaceDuplicate} onCancel={nextDuplicate} />
+            {duplicates.length > 1 && <button className="link" onClick={() => setDuplicates([])}>Skip all</button>}
           </div>
         )}
-        {msg && <div className="err">{msg}</div>}
+        {msg && <div className="err" style={{ whiteSpace: "pre-line" }}>{msg}</div>}
       </section>
 
       {/* 2. Library pane: takes the leftover height and scrolls on its own */}
@@ -149,7 +171,7 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
             <tbody>
               {docs.map((d) => (
                 <tr key={d.id}>
-                  <td>{d.name}</td>
+                  <td><button className="link doc-link" title="Open PDF" onClick={() => openSource(d.id)}>{d.name}</button></td>
                   <td className="state">
                     <span className={`badge ${d.status}`}>{d.status}</span>
                     {d.status === "processing" && <div className="muted">{d.stage}</div>}
@@ -170,7 +192,7 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
               ))}
             </tbody>
           </table>
-          {docs.length === 0 && <p className="muted">Your library is empty. Upload a PDF above.</p>}
+          {docs.length === 0 && <p className="muted">Your library is empty. Upload PDFs above.</p>}
         </div>
       </section>
 
@@ -179,6 +201,7 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
         <section className="card pane answer-pane">
           <h2>Answer</h2>
           <div className="scroll">
+            {qa.asked && <p className="asked"><span className="muted">Q:</span> {qa.asked}</p>}
             {busy && <div className="muted">Retrieving context and generating an answer...</div>}
             {qError && <div className="err">{qError}</div>}
             {result && <Answer result={result} />}

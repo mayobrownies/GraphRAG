@@ -72,7 +72,7 @@ async def test_indexed_passages_reach_generation_with_group_and_account_filters(
             ChunkVector("pending", "p1", "alice", 1, "Processing paper", [1.0, 0.0]),
             ChunkVector("outside", "x1", "alice", 1, "Outside group", [1.0, 0.0]),
         ])
-        async def chat(prompt):
+        async def chat(prompt, schema=None):
             payload = json.loads(prompt[prompt.index('{"question"'):])
             rows = payload["passages"]
             assert {row["paper"] for row in rows} == (

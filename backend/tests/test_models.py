@@ -19,8 +19,12 @@ class RecordingChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "recording"
 
+    # Extra call options (such as format) of each call
+    options: list[dict] = Field(default_factory=list)
+
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         self.calls.append([message.text for message in messages])
+        self.options.append(kwargs)
         reply = AIMessage(content=f"reply {len(self.calls)}")
         return ChatResult(generations=[ChatGeneration(message=reply)])
 
@@ -41,6 +45,7 @@ def models(llm):
         embedding_dimensions=1024,
         agent=agent,
         memory_agent=memory_agent,
+        llm=llm,
     )
 
 
@@ -60,6 +65,20 @@ async def test_chat_without_thread_keeps_nothing(models, llm):
     await models.chat("first")
     await models.chat("second")
     assert llm.calls == [["first"], ["second"]]
+
+
+async def test_schema_call_sends_the_schema_as_format_and_keeps_nothing(models, llm):
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    assert await models.chat("first", schema=schema) == "reply 1"
+    await models.chat("second", schema=schema)
+    assert llm.calls == [["first"], ["second"]]
+    assert llm.options[0]["format"] == schema
+
+
+async def test_schema_call_rejects_a_thread_id(models, llm):
+    with pytest.raises(ValueError):
+        await models.chat("first", thread_id="a", schema={"type": "object"})
+    assert llm.calls == []
 
 
 async def test_embed_sends_truncate_false(models):
