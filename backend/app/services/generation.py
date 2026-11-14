@@ -62,6 +62,20 @@ class _Draft(BaseModel):
     claims: list[_Claim] = Field(max_length=MAX_PASSAGES)
 
 
+# Sent with the prompt so Ollama only lets the model write JSON of this shape. Without it, the 0.8B
+# model added or dropped keys in about 1 of 4 replies (an extra "question", a claim without
+# "evidence_ids"), and each of those became a 502. _Draft still validates the reply
+DRAFT_SCHEMA = _Draft.model_json_schema()
+
+
+def _shorten(text: str, limit: int) -> str:
+    # Cut at the last space before the limit and mark the cut, so a snippet never ends partway through a word
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)
+    return text[: cut if cut > 0 else limit - 1].rstrip() + "…"
+
+
 def _empty_answer() -> AnswerResponse:
     return AnswerResponse(
         answer=NO_ANSWER, support="none", no_context=True, sources=[],
@@ -76,7 +90,7 @@ def _prepare(passages: Sequence[RetrievedPassage]) -> tuple[str, dict[str, Retri
     budget = 2  # The JSON array's brackets.
     for passage in passages:
         key = (passage.doc_id, passage.chunk_id)
-        snippet = passage.text.strip()[:MAX_SNIPPET_CHARS]
+        snippet = _shorten(passage.text.strip(), MAX_SNIPPET_CHARS)
         if not snippet or key in seen:
             continue
         label = f"E{len(rows) + 1}"
@@ -133,7 +147,8 @@ async def generate_answer(
 
     raw = (await models.chat(
         INSTRUCTIONS + "\n" + '{"question":' + json.dumps(question, ensure_ascii=False)
-        + ',"passages":' + evidence_json + "}"
+        + ',"passages":' + evidence_json + "}",
+        schema=DRAFT_SCHEMA,
     )).strip()
     # Some models wrap otherwise valid JSON in a Markdown code block.
     if raw.startswith(("```json\n", "```\n")) and raw.endswith("\n```"):

@@ -44,6 +44,32 @@ def test_cuts_a_long_page_every_2000_characters(use_pages):
     assert all(chunk.page == 1 and chunk.doc_id == "doc-1" for chunk in chunks)
 
 
+def test_cuts_at_a_sentence_end_so_no_chunk_starts_or_ends_inside_a_word(use_pages):
+    sentence = "Graphs link papers by similarity. "  # 34 characters
+    use_pages(FakePage(sentence * 100))
+
+    chunks = parse_pdf(b"unused", "doc-1")
+
+    assert len(chunks) > 1
+    assert all(chunk.text.endswith("similarity.") for chunk in chunks)
+    assert all(chunk.text.startswith("Graphs") for chunk in chunks)
+    assert all(len(chunk.text) <= 2000 for chunk in chunks)
+
+
+def test_cuts_at_a_space_when_there_is_no_sentence_end(use_pages):
+    use_pages(FakePage("word " * 1000))
+
+    chunks = parse_pdf(b"unused", "doc-1")
+
+    assert all(set(chunk.text.split(" ")) == {"word"} for chunk in chunks)
+
+
+def test_rejoins_words_split_across_lines_and_collapses_whitespace(use_pages):
+    use_pages(FakePage("both the comprehensive-\nness and\n\ndiversity   of answers"))
+
+    assert parse_pdf(b"unused", "doc-1")[0].text == "both the comprehensiveness and diversity of answers"
+
+
 def test_chunk_ids_count_up_across_pages(use_pages):
     use_pages(FakePage("one"), FakePage("two"))
 

@@ -22,6 +22,10 @@ services:
 
   ollama:
     image: ollama/ollama:latest
+    environment:
+      # Room for the answer prompt (up to 8 passages, about 3,500 tokens) plus the reply.
+      # The default of 4096 is too tight, and Ollama cuts an overlong prompt from the start, where the instructions are
+      OLLAMA_CONTEXT_LENGTH: 8192
     ports: ["11434:11434"]
     volumes: [ollama_data:/root/.ollama]
 

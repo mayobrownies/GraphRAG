@@ -1,11 +1,22 @@
 import { api } from "../api";
 import GraphView from "./GraphView.jsx";
 
-// Ask the backend for a short-lived signed link to the original PDF, then open it in a new tab.
-// The browser downloads straight from storage, so the PDF never passes through our API.
-export async function openSource(docId) {
-  const { url } = await api.sourceUrl(docId);
-  window.open(url, "_blank", "noopener");
+// Ask the backend for a short-lived signed link to the original PDF, then open it in a new tab,
+// at `page` when given (the browser's PDF viewer reads #page=N). The browser downloads straight
+// from storage, so the PDF never passes through our API.
+// The tab opens before the request, while the click still counts as a user action; opening it
+// after the await can be blocked as a popup. If the request fails, the tab says so.
+export async function openSource(docId, page) {
+  const tab = window.open("", "_blank");
+  if (tab) { tab.opener = null; tab.document.title = "Opening PDF..."; }
+  try {
+    const { url } = await api.sourceUrl(docId);
+    const target = page ? `${url}#page=${page}` : url;
+    if (tab) tab.location.href = target;
+    else window.open(target, "_blank", "noopener");
+  } catch (e) {
+    if (tab) tab.document.body.textContent = `Could not open the PDF: ${e.message}`;
+  }
 }
 
 // Renders one answer: the text, warnings (no evidence / partial support), source chunks with page numbers,
@@ -25,7 +36,7 @@ export default function Answer({ result, showGraph = true }) {
       {result.sources?.map((s) => (
         <div className="src" key={s.chunk_id}>
           <strong>{s.doc_name}</strong>, page {s.page} <span className="muted">({s.origin})</span>
-          <button className="link" onClick={() => openSource(s.doc_id)}>Open PDF</button>
+          <button className="link" onClick={() => openSource(s.doc_id, s.page)}>Open PDF at page {s.page}</button>
           <div className="muted">{s.snippet}</div>
         </div>
       ))}

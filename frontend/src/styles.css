@@ -82,3 +82,25 @@ button.danger { background:var(--bad); color:#fff; border:0; border-radius:6px; 
 
 /* State column is right-aligned (header and cells) */
 th.state, td.state { text-align:right; }
+
+/* ---- Graph Explorer: graph with the clicked paper's panel beside it ---- */
+.graph-layout { display:grid; grid-template-columns:1fr; gap:12px; }
+.graph-layout.with-panel { grid-template-columns:minmax(0, 1fr) 300px; }
+.paper-panel { border:1px solid var(--line); border-radius:8px; padding:12px; max-height:420px; overflow-y:auto; }
+.paper-panel .panel-head { display:flex; align-items:flex-start; gap:8px; }
+.paper-panel h3 { margin:0; font-size:14px; flex:1; word-break:break-word; }
+.paper-panel h4 { margin:14px 0 4px; font-size:13px; }
+.paper-panel table.links td, .paper-panel table.links th { padding:5px 4px; font-size:13px; }
+.paper-panel table.links button.link { padding:0; text-align:left; word-break:break-word; }
+.num { text-align:right; white-space:nowrap; }
+button.small { padding:5px 10px; font-size:13px; }
+.paper-panel button.icon { background:none; border:0; cursor:pointer; color:var(--muted); font-size:16px; line-height:1; }
+/* Legend for the answer highlight: same red as highlighted papers in GraphView.jsx */
+.hl-note { margin:0 0 8px; }
+.hl-swatch { display:inline-block; width:10px; height:10px; border-radius:50%; background:#f04438; vertical-align:middle; }
+@media (max-width:800px) { .graph-layout.with-panel { grid-template-columns:1fr; } }
+
+/* Library names open the PDF; keep them reading as names, not as blue links, until hovered */
+button.link.doc-link { color:inherit; padding:0; text-align:left; }
+/* The question an answer belongs to, shown above it */
+.asked { margin:0 0 8px; font-weight:500; }
