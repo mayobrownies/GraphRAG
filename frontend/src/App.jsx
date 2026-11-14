@@ -7,7 +7,7 @@ import Benchmarks from "./components/Benchmarks.jsx";
 import { InlineInput } from "./components/Inline.jsx";
 
 // Root component: handles Google sign-in state, the header/tabs, and holds the state shared by all tabs
-// (the paper library, the user's groups and which one is active, and the last answer's graph).
+// (the paper library, the user's groups and which one is active, and the last question and answer).
 export default function App() {
   const [session, setSession] = useState(null);
   const [ready, setReady] = useState(false);
@@ -16,7 +16,9 @@ export default function App() {
   const [docs, setDocs] = useState([]);
   const [groups, setGroups] = useState([]);
   const [activeGroupId, setActiveGroupId] = useState(null);
-  const [lastGraph, setLastGraph] = useState(null);
+  // The Workspace prompt and the last answer. Kept here, not in Workspace, so switching tabs doesn't
+  // lose them, and so the Graph Explorer can highlight the papers the answer cited.
+  const [qa, setQa] = useState({ question: "", asked: "", groupId: null, busy: false, error: "", result: null });
   const [nameError, setNameError] = useState("");
   const [editingName, setEditingName] = useState(false);
   const [groupsError, setGroupsError] = useState("");
@@ -85,7 +87,7 @@ export default function App() {
                        onSave={saveUsername} onCancel={() => { setEditingName(false); setNameError(""); }} />
         ) : (
           <>
-            <span className="muted">{display}</span>
+            <span className="user-name muted"><span className="avatar" aria-hidden="true">{display.trim().charAt(0).toUpperCase()}</span>{display}</span>
             <button className="link" onClick={() => setEditingName(true)}>Edit username</button>
           </>
         )}
@@ -95,11 +97,11 @@ export default function App() {
       {groupsError && <div className="err" style={{ padding: "0 24px" }}>{groupsError}</div>}
       <main className={tab === "workspace" ? "fill" : ""}>
         {tab === "workspace" && (
-          <Workspace docs={docs} setDocs={setDocs} {...groupProps} refreshGroups={refreshGroups} setLastGraph={setLastGraph} />
+          <Workspace docs={docs} setDocs={setDocs} {...groupProps} refreshGroups={refreshGroups} qa={qa} setQa={setQa} />
         )}
         {tab === "graph" && (
           <GraphExplorer docs={docs} setDocs={setDocs} {...groupProps} setGroups={setGroups}
-                         refreshGroups={refreshGroups} highlight={lastGraph} />
+                         refreshGroups={refreshGroups} lastAnswer={qa.result ? qa : null} />
         )}
         {tab === "bench" && <Benchmarks docs={docs} activeGroup={activeGroup} />}
       </main>
