@@ -1,4 +1,4 @@
-:root { --bg:#f7f8fa; --card:#fff; --line:#dfe3e8; --text:#1d2430; --muted:#667085; --accent:#2457d6; --bad:#b42318; --ok:#067647; }
+:root { --bg:#f7f8fa; --card:#fff; --line:#dfe3e8; --text:#1d2430; --muted:#667085; --accent:#2457d6; --accent-dark:#173a9c; --bad:#b42318; --ok:#067647; }
 * { box-sizing: border-box; }
 body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text); }
 header { display:flex; align-items:center; gap:16px; padding:12px 24px; background:var(--card); border-bottom:1px solid var(--line); }
@@ -17,7 +17,9 @@ main.fill { display:flex; flex-direction:column; gap:0; padding-bottom:16px; }
 section.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
 section.card h2 { margin:0 0 12px; font-size:15px; }
 button.primary { background:var(--accent); color:#fff; border:0; padding:8px 14px; border-radius:6px; cursor:pointer; }
-button.link { background:none; border:0; color:var(--accent); cursor:pointer; padding:0 6px; }
+button.link { background:none; border:0; color:var(--accent); cursor:pointer; padding:0 6px; font:inherit; }
+/* Hover and keyboard focus: underline plus a darker blue, so links read as clickable without relying on colour alone */
+button.link:hover:not(:disabled), button.link:focus-visible { text-decoration:underline; color:var(--accent-dark); }
 button:disabled { opacity:.5; cursor:not-allowed; }
 input[type=text], textarea, select { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; font:inherit; }
 textarea { min-height:70px; resize:vertical; }
@@ -50,9 +52,10 @@ td, th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); 
 /* Keep the table header visible while the document list scrolls */
 .docs-pane thead th { position:sticky; top:0; background:var(--card); z-index:1; }
 .prompt-bar { flex:0 0 auto; }
-.prompt-row { display:flex; gap:10px; align-items:stretch; }
-.prompt-row textarea { flex:1 1 auto; min-height:0; resize:none; }
-.ask-btn { flex:0 0 auto; padding:0 24px; font-size:15px; }
+.prompt-row { display:flex; gap:10px; align-items:flex-end; }
+/* One line tall to start; Workspace.jsx grows it with the text up to max-height, then it scrolls */
+.prompt-row textarea { flex:1 1 auto; min-height:0; max-height:200px; resize:none; overflow-y:auto; line-height:1.4; }
+.ask-btn { flex:0 0 auto; padding:8px 24px; font-size:15px; }
 .prompt-hint { margin-top:6px; }
 /* Group picker above the prompt: the select sizes to its content instead of the full row */
 .prompt-group { margin-bottom:8px; }
@@ -72,3 +75,32 @@ td, th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); 
 .inline-control input[type=text] { width:auto; min-width:180px; padding:5px 8px; }
 button.small { padding:5px 10px; font-size:13px; }
 button.danger { background:var(--bad); color:#fff; border:0; border-radius:6px; cursor:pointer; }
+
+/* ---- Header user name: a small avatar circle so the name reads as the signed-in user, not a banner label ---- */
+.user-name { display:inline-flex; align-items:center; gap:8px; }
+.avatar { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:50%; background:var(--accent); color:#fff; font-size:12px; font-weight:600; }
+
+/* State column is right-aligned (header and cells) */
+th.state, td.state { text-align:right; }
+
+/* ---- Graph Explorer: graph with the clicked paper's panel beside it ---- */
+.graph-layout { display:grid; grid-template-columns:1fr; gap:12px; }
+.graph-layout.with-panel { grid-template-columns:minmax(0, 1fr) 300px; }
+.paper-panel { border:1px solid var(--line); border-radius:8px; padding:12px; max-height:420px; overflow-y:auto; }
+.paper-panel .panel-head { display:flex; align-items:flex-start; gap:8px; }
+.paper-panel h3 { margin:0; font-size:14px; flex:1; word-break:break-word; }
+.paper-panel h4 { margin:14px 0 4px; font-size:13px; }
+.paper-panel table.links td, .paper-panel table.links th { padding:5px 4px; font-size:13px; }
+.paper-panel table.links button.link { padding:0; text-align:left; word-break:break-word; }
+.num { text-align:right; white-space:nowrap; }
+button.small { padding:5px 10px; font-size:13px; }
+.paper-panel button.icon { background:none; border:0; cursor:pointer; color:var(--muted); font-size:16px; line-height:1; }
+/* Legend for the answer highlight: same red as highlighted papers in GraphView.jsx */
+.hl-note { margin:0 0 8px; }
+.hl-swatch { display:inline-block; width:10px; height:10px; border-radius:50%; background:#f04438; vertical-align:middle; }
+@media (max-width:800px) { .graph-layout.with-panel { grid-template-columns:1fr; } }
+
+/* Library names open the PDF; keep them reading as names, not as blue links, until hovered */
+button.link.doc-link { color:inherit; padding:0; text-align:left; }
+/* The question an answer belongs to, shown above it */
+.asked { margin:0 0 8px; font-weight:500; }

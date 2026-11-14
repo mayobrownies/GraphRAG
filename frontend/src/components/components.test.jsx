@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { useState } from "react";
 
@@ -6,10 +6,15 @@ vi.mock("../supabase", () => ({
   supabase: { auth: { getSession: async () => ({ data: { session: { access_token: "t" } } }) } },
 }));
 vi.mock("./GraphView.jsx", () => ({
-  default: ({ nodes, edges, onSelect }) => (
+  default: ({ nodes, edges, highlightNodes = [], selectedId = null, onSelect, onOpen }) => (
     <div data-testid="graph">
       {nodes.length} nodes {edges.length} edges
-      {nodes.map((n) => <button key={n.doc_id} onClick={() => onSelect && onSelect(n.doc_id)}>node {n.name}</button>)}
+      <span data-testid="highlighted">{highlightNodes.join(",")}</span>
+      <span data-testid="selected">{selectedId || ""}</span>
+      {nodes.map((n) => (
+        <button key={n.doc_id} onClick={() => onSelect && onSelect(n.doc_id)}
+                onDoubleClick={() => onOpen && onOpen(n.doc_id)}>node {n.name}</button>
+      ))}
     </div>
   ),
 }));
@@ -42,27 +47,30 @@ beforeEach(() => {
   api.groupGraph.mockResolvedValue({ nodes: [], edges: [] });
 });
 
-// Hosts the group state like App.jsx does, so components see the records the API returns.
+const NO_QA = { question: "", asked: "", groupId: null, busy: false, error: "", result: null };
+
+// Hosts the group and question state like App.jsx does, so components see the records the API returns.
 function WithGroups({ initial, children }) {
   const [groups, setGroups] = useState(initial);
   const [activeId, setActiveGroupId] = useState(initial[0].id);
+  const [qa, setQa] = useState(NO_QA);
   const activeGroup = groups.find((g) => g.id === activeId) || groups[0];
   const refreshGroups = () => api.groups().then(setGroups);
-  return children({ groups, setGroups, activeGroup, setActiveGroupId, refreshGroups });
+  return children({ groups, setGroups, activeGroup, setActiveGroupId, refreshGroups, qa, setQa });
 }
 
 function renderWorkspace(groups) {
   return render(
     <WithGroups initial={groups}>
-      {(p) => <Workspace docs={DOCS} setDocs={vi.fn()} setLastGraph={vi.fn()} {...p} />}
+      {(p) => <Workspace docs={DOCS} setDocs={vi.fn()} {...p} />}
     </WithGroups>,
   );
 }
 
-function renderExplorer(groups, highlight = null) {
+function renderExplorer(groups, lastAnswer = null) {
   return render(
     <WithGroups initial={groups}>
-      {(p) => <GraphExplorer docs={DOCS} setDocs={vi.fn()} highlight={highlight} {...p} />}
+      {({ qa: _qa, setQa: _setQa, ...p }) => <GraphExplorer docs={DOCS} setDocs={vi.fn()} lastAnswer={lastAnswer} {...p} />}
     </WithGroups>,
   );
 }
@@ -101,6 +109,33 @@ describe("Workspace", () => {
     await waitFor(() => expect(screen.queryByText(/is already in your library/)).toBeNull());
   });
 
+  it("uploads several picked files in order, then queues duplicates and lists failures by file", async () => {
+    const pdf = (name) => new File(["%PDF-1.7"], name, { type: "application/pdf" });
+    const [a, b, c, d] = ["a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(pdf);
+    api.upload
+      .mockResolvedValueOnce({})                                                           // a: new
+      .mockRejectedValueOnce(Object.assign(new Error("Duplicate"), { status: 409 }))       // b: duplicate
+      .mockRejectedValueOnce(Object.assign(new Error("Only PDF files can be uploaded"), { status: 415 })) // c
+      .mockRejectedValueOnce(Object.assign(new Error("Duplicate"), { status: 409 }))       // d: duplicate
+      .mockResolvedValueOnce({});                                                          // b replaced
+    const { container } = renderWorkspace([G1]);
+    const input = container.querySelector("input[type=file]");
+    expect(input.multiple).toBe(true);
+    fireEvent.change(input, { target: { files: [a, b, c, d] } });
+
+    expect(await screen.findByText(/"b.pdf" is already in your library.*\(2 duplicates left\)/)).toBeTruthy();
+    expect(api.upload.mock.calls.map(([file]) => file.name)).toEqual(["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
+    expect(screen.getByText("c.pdf: Only PDF files can be uploaded")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Replace"));
+    await waitFor(() => expect(api.upload).toHaveBeenLastCalledWith(b, true));
+    expect(await screen.findByText(/"d.pdf" is already in your library/)).toBeTruthy();
+    expect(screen.queryByText("Skip all")).toBeNull();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.queryByText(/is already in your library/)).toBeNull();
+    expect(api.upload).toHaveBeenCalledTimes(5);
+  });
+
   it("asks over the active group and renders answer, sources and graph path", async () => {
     api.query.mockResolvedValue({
       answer: "Metformin treats type 2 diabetes.", support: "partial", no_context: false,
@@ -112,10 +147,48 @@ describe("Workspace", () => {
     fireEvent.change(screen.getByPlaceholderText(/Ask about/), { target: { value: "What does metformin treat?" } });
     fireEvent.click(screen.getByText("Ask"));
     expect(await screen.findByText("Metformin treats type 2 diabetes.")).toBeTruthy();
-    expect(screen.getByText(/page 2/)).toBeTruthy();
+    expect(screen.getByText("Open PDF at page 2")).toBeTruthy();
     expect(screen.getByText(/Partial support/)).toBeTruthy();
     expect(screen.getByTestId("graph").textContent).toContain("1 nodes");
     expect(api.query).toHaveBeenCalledWith("What does metformin treat?", "g1");
+  });
+
+  it("keeps the question and answer when the tab is left and reopened", async () => {
+    api.query.mockResolvedValue({
+      answer: "Metformin treats type 2 diabetes.", support: "full", no_context: false, sources: [],
+      graph: { nodes: [], edges: [], paths: [] },
+    });
+    // Unmounting Workspace and mounting it again is what switching tabs does in App.jsx
+    function Tabs() {
+      const [open, setOpen] = useState(true);
+      return (
+        <WithGroups initial={[G1]}>
+          {(p) => (<>
+            <button onClick={() => setOpen((o) => !o)}>switch tab</button>
+            {open && <Workspace docs={DOCS} setDocs={vi.fn()} {...p} />}
+          </>)}
+        </WithGroups>
+      );
+    }
+    render(<Tabs />);
+    fireEvent.change(screen.getByPlaceholderText(/Ask about/), { target: { value: "What does metformin treat?" } });
+    fireEvent.click(screen.getByText("Ask"));
+    expect(await screen.findByText("Metformin treats type 2 diabetes.")).toBeTruthy();
+    fireEvent.click(screen.getByText("switch tab"));
+    expect(screen.queryByText("Metformin treats type 2 diabetes.")).toBeNull();
+    fireEvent.click(screen.getByText("switch tab"));
+    expect(screen.getByText("Metformin treats type 2 diabetes.")).toBeTruthy();
+    expect(screen.getByText("What does metformin treat?", { selector: "p.asked" })).toBeTruthy();
+  });
+
+  it("opens a library paper's PDF from its name", async () => {
+    const tab = { document: { title: "", body: {} }, location: { href: "" } };
+    vi.spyOn(window, "open").mockReturnValue(tab);
+    api.sourceUrl.mockResolvedValue({ url: "https://storage/ready.pdf", expires_in: 300 });
+    renderWorkspace([G1]);
+    fireEvent.click(await screen.findByText("ready.pdf"));
+    await waitFor(() => expect(tab.location.href).toBe("https://storage/ready.pdf"));
+    expect(api.sourceUrl).toHaveBeenCalledWith("1");
   });
 
   it("disables Ask until the active group has a ready paper", async () => {
@@ -125,6 +198,38 @@ describe("Workspace", () => {
     expect(screen.getByText(/Add ready papers to it in the Graph Explorer/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Ask over group"), { target: { value: "g1" } });
     expect(screen.getByText("Ask").disabled).toBe(false);
+  });
+});
+
+describe("GraphExplorer load errors", () => {
+  it("keeps a failed library load visible after + New group and Cancel", async () => {
+    api.documents.mockRejectedValue(new Error("NetworkError when attempting to fetch resource."));
+    renderExplorer([G1]);
+    expect(await screen.findByText(/Could not load your library/)).toBeTruthy();
+    fireEvent.click(screen.getByText("+ New group"));
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.getByText(/Could not load your library/)).toBeTruthy();
+  });
+
+  it("keeps a failed graph load visible after + New group and Cancel", async () => {
+    api.groupGraph.mockRejectedValue(new Error("NetworkError when attempting to fetch resource."));
+    renderExplorer([G1]);
+    expect(await screen.findByText(/Could not load the graph/)).toBeTruthy();
+    fireEvent.click(screen.getByText("+ New group"));
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.getByText(/Could not load the graph/)).toBeTruthy();
+  });
+});
+
+describe("Workspace prompt box", () => {
+  it("starts one line tall", () => {
+    renderWorkspace([G1]);
+    expect(screen.getByPlaceholderText(/Ask about the papers/).getAttribute("rows")).toBe("1");
+  });
+
+  it("right-aligns the State column", () => {
+    renderWorkspace([G1]);
+    expect(screen.getByText("State").className).toContain("state");
   });
 });
 
@@ -206,9 +311,53 @@ describe("GraphExplorer", () => {
     fireEvent.click(screen.getByText("Apply"));
     await waitFor(() => expect(api.groupGraph).toHaveBeenLastCalledWith("g1", "ready"));
     fireEvent.click(screen.getByText("node ready.pdf"));
-    expect(await screen.findByText("0.81")).toBeTruthy();
-    expect(screen.getByText("Open PDF")).toBeTruthy();
+    const panel = await screen.findByLabelText("Details for ready.pdf");
+    expect(panel.textContent).toContain("Linked papers (1)");
+    expect(panel.textContent).toContain("0.81");
     expect(screen.getByText("Remove from group")).toBeTruthy();
+    expect(screen.getByTestId("selected").textContent).toBe("1");
+    // Clicking a linked paper in the panel selects it
+    fireEvent.click(within(panel).getByText("other.pdf"));
+    expect(await screen.findByLabelText("Details for other.pdf")).toBeTruthy();
+    expect(screen.getByTestId("selected").textContent).toBe("3");
+    fireEvent.click(screen.getByLabelText("Close paper details"));
+    expect(screen.queryByLabelText("Details for other.pdf")).toBeNull();
+  });
+
+  it("opens a paper's PDF from its panel and on double-click", async () => {
+    const tab = { document: { title: "", body: {} }, location: { href: "" } };
+    vi.spyOn(window, "open").mockReturnValue(tab);
+    api.sourceUrl.mockResolvedValue({ url: "https://storage/x.pdf", expires_in: 300 });
+    api.groupGraph.mockResolvedValue({ nodes: [{ doc_id: "1", name: "ready.pdf" }], edges: [] });
+    renderExplorer([G1]);
+    fireEvent.doubleClick(await screen.findByText("node ready.pdf"));
+    await waitFor(() => expect(tab.location.href).toBe("https://storage/x.pdf"));
+    fireEvent.click(screen.getByText("node ready.pdf"));
+    const panel = await screen.findByLabelText("Details for ready.pdf");
+    fireEvent.click(within(panel).getByText("Open PDF"));
+    await waitFor(() => expect(api.sourceUrl).toHaveBeenCalledTimes(2));
+    expect(api.sourceUrl).toHaveBeenCalledWith("1");
+  });
+
+  it("highlights the papers the last answer cited, only in the group it was asked over", async () => {
+    api.groupGraph.mockResolvedValue({
+      nodes: [{ doc_id: "1", name: "ready.pdf" }, { doc_id: "3", name: "other.pdf" }], edges: [],
+    });
+    const answer = {
+      asked: "What does metformin treat?", groupId: "g1",
+      result: { sources: [{ doc_id: "1" }], graph: { nodes: [], edges: [], paths: [] } },
+    };
+    const { unmount } = renderExplorer([G1], answer);
+    await screen.findByText("node ready.pdf");
+    expect(screen.getByTestId("highlighted").textContent).toBe("1");
+    expect(screen.getByText(/1 paper\(s\) cited by the last answer/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Highlight last answer's papers/));
+    expect(screen.getByTestId("highlighted").textContent).toBe("");
+    unmount();
+
+    renderExplorer([G1], { ...answer, groupId: "other-group" });
+    await screen.findByText("node ready.pdf");
+    expect(screen.getByTestId("highlighted").textContent).toBe("");
   });
 
   it("deletes a group only after the in-place confirmation, then reloads groups", async () => {

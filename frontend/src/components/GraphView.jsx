@@ -1,17 +1,21 @@
 import { useEffect, useRef } from "react";
 import cytoscape from "cytoscape";
+import { placeNodes, positions } from "./graphLayout.js";
 
 // Undirected edges are matched by their unordered pair of paper ids.
 const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 // Paper graph: one node per paper (id = doc_id), undirected edges weighted by embedding similarity.
 // Edge width grows with the weight; the label shows it to 2 decimals.
-export default function GraphView({ nodes, edges, highlightNodes = [], highlightEdges = [], onSelect }) {
+// onSelect(id | null): a paper was clicked, or the empty background (null). onOpen(id): a paper was double-clicked.
+// selectedId: the paper to mark as selected.
+export default function GraphView({ nodes, edges, highlightNodes = [], highlightEdges = [], selectedId = null, onSelect, onOpen }) {
   const box = useRef(null);
   const cy = useRef(null);
-  // Cytoscape's tap handler is registered once, so it reads the latest callback through a ref.
+  // Cytoscape's handlers are registered once, so they read the latest callbacks through refs.
   const onSelectRef = useRef(onSelect);
-  useEffect(() => { onSelectRef.current = onSelect; });
+  const onOpenRef = useRef(onOpen);
+  useEffect(() => { onSelectRef.current = onSelect; onOpenRef.current = onOpen; });
 
   useEffect(() => {
     cy.current = cytoscape({
@@ -21,30 +25,62 @@ export default function GraphView({ nodes, edges, highlightNodes = [], highlight
       style: [
         { selector: "node", style: { label: "data(name)", "font-size": 10, "background-color": "#2457d6", width: 18, height: 18, "text-valign": "bottom", "text-margin-y": 4 } },
         { selector: "edge", style: { label: "data(label)", "font-size": 8, width: "mapData(weight, 0.3, 1, 1, 6)", "line-color": "#c0c6d0", "curve-style": "bezier" } },
-        { selector: ".hl", style: { "line-color": "#f04438", "border-width": 3, "border-color": "#f04438" } },
+        { selector: "node.hl", style: { "background-color": "#f04438", width: 22, height: 22 } },
+        { selector: "edge.hl", style: { "line-color": "#f04438" } },
+        { selector: "node.sel", style: { "border-width": 3, "border-color": "#111827", width: 24, height: 24, "font-weight": "bold" } },
+        // Cytoscape's own selection overlay would fight the .sel style above
+        { selector: "node:selected", style: { "overlay-opacity": 0 } },
       ],
     });
-    cy.current.on("tap", "node", (e) => onSelectRef.current && onSelectRef.current(e.target.id()));
-    return () => cy.current && cy.current.destroy();
+    const c = cy.current;
+    c.on("tap", "node", (e) => onSelectRef.current && onSelectRef.current(e.target.id()));
+    c.on("tap", (e) => e.target === c && onSelectRef.current && onSelectRef.current(null));
+    c.on("dbltap", "node", (e) => onOpenRef.current && onOpenRef.current(e.target.id()));
+    c.on("dragfree", "node", (e) => positions.set(e.target.id(), { ...e.target.position() }));
+    // The box narrows when the paper panel opens beside it; refit so no paper ends up out of view
+    const observer = new ResizeObserver(() => { c.resize(); if (c.nodes().length) c.fit(undefined, 30); });
+    observer.observe(box.current);
+    return () => { observer.disconnect(); c.destroy(); };
   }, []);
 
+  // Rebuild and re-place only when the papers or links change. The parent re-renders on every
+  // click (and passes new arrays each time), so depending on the arrays themselves re-ran the
+  // layout and threw away the picture whenever a paper was clicked.
+  const graphKey = JSON.stringify([
+    nodes.map((n) => [n.doc_id, n.name]),
+    edges.map((e) => [e.source, e.target, e.weight]),
+  ]);
   useEffect(() => {
     const c = cy.current;
     if (!c) return;
     const nodeIds = new Set(nodes.map((n) => n.doc_id));
-    const els = [
+    c.elements().remove();
+    c.add([
       ...nodes.map((n) => ({ data: { id: n.doc_id, name: n.name } })),
       ...edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target))
         .map((e, i) => ({ data: { id: `e${i}-${e.source}-${e.target}`, source: e.source, target: e.target, weight: e.weight, label: e.weight.toFixed(2) } })),
-    ];
-    c.elements().remove();
-    c.add(els);
-    c.layout({ name: "cose", animate: false, fit: true, padding: 20 }).run();
+    ]);
+    placeNodes(c, { w: box.current?.clientWidth, h: box.current?.clientHeight });
+  }, [graphKey]);
+
+  // Highlighting only recolors; it never moves anything.
+  const highlightKey = JSON.stringify([highlightNodes, highlightEdges.map((e) => pairKey(e.source, e.target))]);
+  useEffect(() => {
+    const c = cy.current;
+    if (!c) return;
     const hn = new Set(highlightNodes);
     const he = new Set(highlightEdges.map((e) => pairKey(e.source, e.target)));
+    c.elements().removeClass("hl");
     c.nodes().forEach((n) => hn.has(n.id()) && n.addClass("hl"));
     c.edges().forEach((e) => he.has(pairKey(e.data("source"), e.data("target"))) && e.addClass("hl"));
-  }, [nodes, edges, highlightNodes, highlightEdges]);
+  }, [highlightKey, graphKey]);
+
+  useEffect(() => {
+    const c = cy.current;
+    if (!c) return;
+    c.nodes().removeClass("sel");
+    if (selectedId) c.getElementById(selectedId).addClass("sel");
+  }, [selectedId, graphKey]);
 
   return <div ref={box} className="graph" />;
 }

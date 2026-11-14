@@ -34,6 +34,8 @@ class Models:
     embedding_dimensions: int
     agent: Runnable
     memory_agent: Runnable
+    # The chat model itself, for calls with a JSON schema; the agents can't pass one per call
+    llm: BaseChatModel | None = None
 
     @classmethod
     def create(
@@ -44,18 +46,29 @@ class Models:
         embedding_dimensions: int,
         checkpointer: BaseCheckpointSaver,
     ) -> Self:
-        agent, memory_agent = _build_agents(ChatOllama(model=chat_model, base_url=base_url), checkpointer)
+        # reasoning=False turns off Qwen's thinking mode. Left on, the model spent its whole output budget
+        # thinking and ran into the context limit before writing the JSON answer, so every query failed
+        llm = ChatOllama(model=chat_model, base_url=base_url, reasoning=False)
+        agent, memory_agent = _build_agents(llm, checkpointer)
         return cls(
             client=AsyncClient(host=base_url),
             embedding_model=embedding_model,
             embedding_dimensions=embedding_dimensions,
             agent=agent,
             memory_agent=memory_agent,
+            llm=llm,
         )
 
-    async def chat(self, prompt: str, thread_id: str | None = None) -> str:
+    async def chat(self, prompt: str, thread_id: str | None = None, schema: dict | None = None) -> str:
+        # schema: a JSON schema the reply must match. Ollama constrains decoding to it (structured outputs),
+        # so a small model can't add or drop keys. Schema calls keep no history
         if not prompt.strip():
             raise ValueError("A non-empty prompt is required.")
+        if schema is not None:
+            if thread_id:
+                raise ValueError("A schema call keeps no history, so it can't take a thread_id.")
+            reply = await self.llm.ainvoke([{"role": "user", "content": prompt}], format=schema)
+            return reply.text
         agent = self.memory_agent if thread_id else self.agent
         config = {"configurable": {"thread_id": thread_id}} if thread_id else None
         result = await agent.ainvoke({"messages": [{"role": "user", "content": prompt}]}, config)
