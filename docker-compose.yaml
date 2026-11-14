@@ -8,6 +8,12 @@ services:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
     ports: ["7474:7474", "7687:7687"]
     volumes: [neo4j_data:/data]
+    healthcheck:  # Bolt port open = ready for the backend's startup queries
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/7687'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
 
   qdrant:
     image: qdrant/qdrant:latest
@@ -37,8 +43,11 @@ services:
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ""
       OLLAMA_BASE_URL: http://ollama:11434
-    depends_on: [neo4j, qdrant, ollama]
-    restart: on-failure  # Neo4j takes a few seconds to accept connections on first start
+    depends_on:
+      neo4j: {condition: service_healthy}  # Neo4j takes a few seconds to accept connections
+      qdrant: {condition: service_started}
+      ollama: {condition: service_started}
+    restart: on-failure
     ports: ["8000:8000"]
 
   frontend:
