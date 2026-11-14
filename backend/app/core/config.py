@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     ollama_base_url: str | None = None
     ollama_llm_model: str | None = None
     ollama_embed_model: str | None = None
+    # Vector length requested from the embedding model; the Qdrant collection must use the same size
+    # 1024 is the maximum for qwen3-embedding:0.6b
+    ollama_embed_dimensions: int = 1024
 
     supabase_url: str | None = None
     supabase_publishable_key: str | None = None
@@ -43,6 +46,9 @@ class Settings(BaseSettings):
 
     # Tuning
     max_upload_mb: int = 20
+    # Longest chunk in characters; must fit the embedding model's context, since embed uses truncate=False
+    chunk_max_chars: int = 2000
+    embed_batch_size: int = 16
     # Lifetime of a download link for a source PDF
     signed_url_expires_s: int = 300
 
