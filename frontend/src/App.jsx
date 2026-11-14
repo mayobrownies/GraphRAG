@@ -85,7 +85,7 @@ export default function App() {
                        onSave={saveUsername} onCancel={() => { setEditingName(false); setNameError(""); }} />
         ) : (
           <>
-            <span className="muted">{display}</span>
+            <span className="user-name muted"><span className="avatar" aria-hidden="true">{display.trim().charAt(0).toUpperCase()}</span>{display}</span>
             <button className="link" onClick={() => setEditingName(true)}>Edit username</button>
           </>
         )}
