@@ -1,6 +1,3 @@
-# Local stack: Neo4j, Qdrant and Ollama run in containers, Supabase stays in the cloud.
-# The backend reads .env, and the overrides below point it at the local containers
-# so the same .env also works for the Render deploy (Neo4j Aura, Qdrant Cloud).
 services:
   neo4j:
     image: neo4j:5
