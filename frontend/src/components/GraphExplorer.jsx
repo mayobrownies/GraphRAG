@@ -85,16 +85,20 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
   // graph links retrieval followed to reach papers through the graph. An answer built only from
   // direct matches has no links, so highlighting just the links would often show nothing.
   const answerHere = lastAnswer && lastAnswer.groupId === groupId ? lastAnswer : null;
+  // A link's start paper is highlighted with it but may not be cited, so cited papers are counted apart.
   const hl = useMemo(() => {
-    if (!showPath || !answerHere) return { nodes: [], edges: [] };
+    if (!showPath || !answerHere) return { nodes: [], edges: [], cited: [] };
     const { sources = [], graph: g } = answerHere.result;
     const paths = g?.paths || [];
+    const cited = [...new Set(sources.map((s) => s.doc_id))];
     return {
-      nodes: [...new Set([...sources.map((s) => s.doc_id), ...paths.flatMap((p) => p.nodes)])],
+      nodes: [...new Set([...cited, ...paths.flatMap((p) => p.nodes)])],
       edges: paths.flatMap((p) => p.rels),
+      cited,
     };
   }, [showPath, answerHere]);
-  const cited = new Set(hl.nodes);
+  const cited = new Set(hl.cited);
+  const onPath = new Set(hl.nodes);
 
   // Details of the clicked paper: its name and its links in the current graph, strongest first.
   const node = graph.nodes.find((n) => n.doc_id === nodeId);
@@ -181,7 +185,7 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
         </div>
         {showPath && answerHere && (
           <p className="muted hl-note">
-            <span className="hl-swatch" aria-hidden="true" /> {hl.nodes.length} paper(s) cited by the last answer
+            <span className="hl-swatch" aria-hidden="true" /> {hl.cited.length} paper(s) cited by the last answer
             {hl.edges.length > 0 && `, ${hl.edges.length} graph link(s) it followed`}: "{answerHere.asked}"
           </p>
         )}
@@ -196,7 +200,9 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
                 <h3>{node.name}</h3>
                 <button className="icon" title="Close" aria-label="Close paper details" onClick={() => setNodeId(null)}>×</button>
               </div>
-              {cited.has(node.doc_id) && <p className="muted">Cited by the last answer</p>}
+              {cited.has(node.doc_id)
+                ? <p className="muted">Cited by the last answer</p>
+                : onPath.has(node.doc_id) && <p className="muted">The last answer followed a graph link from this paper</p>}
               <div className="row">
                 <button className="primary small" onClick={() => openSource(node.doc_id)}>Open PDF</button>
                 <button className="link" onClick={() => setMember(node.doc_id, false)}>Remove from group</button>

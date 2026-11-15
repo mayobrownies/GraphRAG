@@ -16,7 +16,7 @@ Models run on Ollama: `gemma4:12b` for chat and `qwen3-embedding:0.6b` for embed
 
 The job (`services/ingestion.py`) runs these steps, and writes each step to the document's `stage` so the Workspace can show progress:
 
-1. **Reading PDF:** `pypdf` extracts the text of each page. Each page is split into chunks of at most `CHUNK_MAX_CHARS` (2,000) characters, so a chunk never crosses a page and always cites one page number.
+1. **Reading PDF:** `pypdf` extracts the text of each page, and the pages are joined into one text. It is split into chunks of whole sentences, at most `CHUNK_MAX_CHARS` (2,000) characters each, that run across page breaks. A chunk cites the page where it starts. Each chunk repeats up to 300 characters of whole sentences from the end of the chunk before it. Only a sentence longer than a chunk, such as a table read as text, is split at spaces.
 2. **Embedding chunks:** chunks are embedded in batches of `EMBED_BATCH_SIZE` (16).
 3. **Saving chunks:** the document's old Qdrant points are deleted, and the new chunk vectors are inserted.
 4. **Linking paper:** the paper embedding is the average of its chunk vectors. `graph_store.add_paper` links it to every other active paper of the same user whose similarity is at least 0.3.
@@ -37,7 +37,7 @@ Deleting a document cancels its job, then removes its vectors, its graph entry, 
 3. Linked papers that the first search did not reach get a second vector search.
 4. The prompt holds at most 8 passages: the 2 best direct chunks, up to 2 chunks found through the graph, then the remaining direct chunks.
 
-Generation (`services/generation.py`) sends the passages to the chat model as JSON, with each snippet capped at 1,800 characters and the evidence capped at 12,000 characters. The model returns claims, each with the evidence IDs that support it. The backend numbers the citations itself and drops any claim that cites an unknown ID, which lowers `support` to `partial`. With no usable passages, the model is not called and the answer says the papers do not hold enough evidence. A model reply that is not valid JSON returns 502.
+Generation (`services/generation.py`) sends the passages to the chat model as JSON. Passages are sent whole, and the evidence limit of 20,000 characters fits 8 full chunks. `OLLAMA_CONTEXT_LENGTH` is 12,288 tokens, enough for that prompt and the longest reply. The model returns claims, each with the evidence IDs that support it. The backend numbers the citations itself and drops any claim that cites an unknown ID, which lowers `support` to `partial`. With no usable passages, the model is not called and the answer says the papers do not hold enough evidence. A model reply that is not valid JSON returns 502.
 
 The response holds `answer`, `support` (`full`, `partial`, or `none`), `no_context`, `sources` (paper, page, snippet, and whether the chunk came from vector search or a graph link), and `graph` (the paper links that cited passages came through).
 
