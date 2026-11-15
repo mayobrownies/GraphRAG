@@ -63,6 +63,7 @@ async def current_user(
             signing_key.key,
             algorithms=ALGORITHMS,
             audience=AUDIENCE,
+            leeway=30,
             options={"require": ["exp", "sub"]},
         )
     except jwt.PyJWKClientConnectionError as error:
