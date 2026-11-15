@@ -32,7 +32,7 @@ services:
       - key: OLLAMA_BASE_URL
         sync: false
       - key: OLLAMA_LLM_MODEL
-        value: qwen3.5:0.8b
+        value: gemma4:12b
       - key: OLLAMA_EMBED_MODEL
         value: qwen3-embedding:0.6b
       - key: SUPABASE_URL
