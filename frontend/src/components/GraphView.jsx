@@ -71,8 +71,10 @@ export default function GraphView({ nodes, edges, highlightNodes = [], highlight
     const hn = new Set(highlightNodes);
     const he = new Set(highlightEdges.map((e) => pairKey(e.source, e.target)));
     c.elements().removeClass("hl");
-    c.nodes().forEach((n) => hn.has(n.id()) && n.addClass("hl"));
-    c.edges().forEach((e) => he.has(pairKey(e.data("source"), e.data("target"))) && e.addClass("hl"));
+    // filter, not forEach: Cytoscape's forEach stops at the first callback that returns false, so
+    // `has(...) && addClass(...)` skipped every paper after the first one that wasn't highlighted
+    c.nodes().filter((n) => hn.has(n.id())).addClass("hl");
+    c.edges().filter((e) => he.has(pairKey(e.data("source"), e.data("target")))).addClass("hl");
   }, [highlightKey, graphKey]);
 
   useEffect(() => {
