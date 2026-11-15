@@ -13,7 +13,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from langgraph.checkpoint.memory import InMemorySaver
 from qdrant_client import AsyncQdrantClient
 from supabase import acreate_client
 
@@ -54,13 +53,11 @@ async def lifespan(app: FastAPI):
     app.state.document_db = DocumentDB(supabase)
     app.state.document_store = DocumentStore(supabase, settings.supabase_storage_bucket)
     app.state.jobs = JobManager()
-    # InMemorySaver: chat history is lost on restart and is per process, like JobManager
     app.state.models = Models.create(
         settings.ollama_base_url,
         settings.ollama_llm_model,
         settings.ollama_embed_model,
         settings.ollama_embed_dimensions,
-        InMemorySaver(),
     )
 
     app.state.graph_store = GraphStore.connect(
