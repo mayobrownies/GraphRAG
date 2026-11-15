@@ -4,11 +4,10 @@ upload a PDF to the user's library: check type and size, detect duplicates with 
 start ingestion in the background, return DocumentRecord
 list the user's library, with status
 retry a failed document
-replace a document's PDF, which re-indexes it
 delete a document from the library, which also removes it from every group (groups router adds and removes members)
 signed URL to open the source PDF
 
-Upload, retry and replace all end by handing the doc_id to ingestion; this router never writes to Qdrant or Neo4j
+Upload and retry both end by handing the doc_id to ingestion; this router never writes to Qdrant or Neo4j
 Delete is the only route that cleans the vector and graph stores
 override: when the user already owns this PDF, re-index that same document instead of returning 409
 Download returns a short-lived signed URL, so the browser fetches the PDF from Supabase Storage, not through the API
@@ -161,31 +160,6 @@ async def retry_document(doc_id: str, user: User = Depends(current_user)) -> Doc
     # 2. Status not 'failed' -> 409 (a processing document already has a job; a ready one has nothing to retry)
     # 3. db.update(doc_id, "processing"), which clears the old stage and error
     # 4. Start ingestion for doc_id with the same doc_id and stored PDF; return the refreshed record (202)
-    raise not_implemented()
-
-
-@router.put(
-    "/{doc_id}",
-    status_code=status.HTTP_202_ACCEPTED,
-    responses={
-        **NOT_FOUND,
-        status.HTTP_409_CONFLICT: {"description": "Same PDF as another of the user's documents"},
-        **BAD_FILE,
-    },
-)
-async def replace_document(
-    doc_id: str,
-    file: UploadFile = File(...),
-    user: User = Depends(current_user),
-) -> DocumentRecord:
-    # TODO: blocked on ingestion.py; jobs.start already cancels the old job and waits for it to stop
-    # 1. Read and check the file as in upload (413, 415); sha256 of the bytes
-    # 2. find_own(db, doc_id, user) -> 404 otherwise
-    # 3. db.update(doc_id, "processing", name=file.filename, sha256=); DuplicateDocument -> 409
-    #    Marking processing first keeps the document out of retrieval while it changes
-    # 4. store.replace(row.storage_path, data); same doc_id and path
-    # 5. Start ingestion for doc_id; it cancels any old job and clears the old vectors and graph revision
-    #    Return the refreshed record (202)
     raise not_implemented()
 
 

@@ -8,7 +8,7 @@ Each user has a **library** of the PDFs they uploaded, and **groups** of library
 - **Graph Explorer:** create, rename, and delete groups, tick library papers to put them in the active group, and view that group's paper graph.
 - **Benchmarks:** run one question through Standard RAG and GraphRAG over the active group and show both answers side by side.
 
-Models run on Ollama: `qwen3.5:0.8b` for chat and `qwen3-embedding:0.6b` for embeddings, at 1,024 dimensions.
+Models run on Ollama: `gemma4:12b` for chat and `qwen3-embedding:0.6b` for embeddings, at 1,024 dimensions.
 
 ## Ingestion
 
@@ -97,19 +97,17 @@ Qdrant chunk payloads hold `doc_id`, `chunk_id`, `page`, `account`, and `text`. 
 
 ## Layout
 
-    backend/    FastAPI app, tests, and scripts
+    backend/    FastAPI app and scripts
     frontend/   React 18, Vite, and Cytoscape UI; served by nginx in Docker and by Netlify in deployment
     supabase/   schema.sql
     corpus/     local test PDFs (git-ignored)
-    docs/       SRS and SDD (.docx)
-    .github/    CI workflows
     docker-compose.yaml, docker-compose.gpu.yaml, render.yaml, netlify.toml
 
 The backend is layered as routers, then services, then repositories:
 
     backend/app/
       main.py          startup (Supabase, Neo4j, Qdrant, models, job manager), CORS, routers, /health
-      models.py        chat (LangChain agent, with checkpointer memory when given a thread_id) and embed (Ollama client)
+      models.py        chat (LangChain agent, or the chat model directly for JSON-schema replies) and embed (Ollama client)
       graph_schema.py  Paper input type, name normalization, MIN_WEIGHT
       core/            settings, auth (current_user), dependencies, errors
       schemas/         API shapes for auth, documents, groups, and query
@@ -127,7 +125,7 @@ Settings are read from the environment first, then from `ProjectCode/.env`, whic
 
 | Key | Used by |
 | --- | --- |
-| `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS` (comma-separated) | backend |
+| `LOG_LEVEL`, `CORS_ORIGINS` (comma-separated) | backend |
 | `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `NEO4J_DATABASE` | backend; `NEO4J_PASSWORD` also sets the password of the Docker Neo4j |
 | `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` (default `graphrag_chunks`) | backend |
 | `OLLAMA_BASE_URL`, `OLLAMA_LLM_MODEL`, `OLLAMA_EMBED_MODEL` | backend, `ollama-pull` |
@@ -152,7 +150,7 @@ Tuning values and their defaults: `MAX_UPLOAD_MB=20`, `CHUNK_MAX_CHARS=2000`, `E
    SUPABASE_SECRET_KEY=<Project Settings > API Keys > secret key>
    SUPABASE_JWKS_URL=https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json
    SUPABASE_STORAGE_BUCKET=<bucket name from step 2>
-   OLLAMA_LLM_MODEL=qwen3.5:0.8b
+   OLLAMA_LLM_MODEL=gemma4:12b
    OLLAMA_EMBED_MODEL=qwen3-embedding:0.6b
    VITE_SUPABASE_URL=https://<project-ref>.supabase.co
    VITE_SUPABASE_PUBLISHABLE_KEY=<Project Settings > API Keys > publishable key>
@@ -209,7 +207,7 @@ After pulling new code, rebuild the backend and frontend images:
 docker compose up --build -d
 ```
 
-## Development and tests
+## Development
 
 Start only the datastores and Ollama in Docker:
 
@@ -240,7 +238,7 @@ source .venv/bin/activate
 On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1` instead.
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements.txt
 ```
 
 ```bash
@@ -248,14 +246,10 @@ uvicorn app.main:app --reload
 ```
 
 ```bash
-pytest
-```
-
-```bash
 python -m scripts.check_neo4j --init-schema
 ```
 
-`uvicorn` serves the API on http://localhost:8000. `pytest` runs the unit tests and skips the live Neo4j tests. `check_neo4j` checks the Neo4j credentials in `.env`, and `--init-schema` also creates the constraints.
+`uvicorn` serves the API on http://localhost:8000. `check_neo4j` checks the Neo4j credentials in `.env`, and `--init-schema` also creates the constraints.
 
 Frontend, from `ProjectCode/frontend`:
 
@@ -268,23 +262,12 @@ npm run dev
 ```
 
 ```bash
-npm test
-```
-
-```bash
 npm run lint
 ```
 
-`npm run dev` serves the UI on http://localhost:3000 and forwards `/api` to http://localhost:8000. `npm test` runs vitest against mocked API responses, and `npm run lint` runs oxlint.
-
-The live Neo4j tests run with `pytest -m integration` once `NEO4J_TEST_URI`, `NEO4J_TEST_USERNAME`, and `NEO4J_TEST_PASSWORD` are set (`NEO4J_TEST_DATABASE` is optional). They tag their data with a random prefix and delete it afterwards.
-
-## CI
+`npm run dev` serves the UI on http://localhost:3000 and forwards `/api` to http://localhost:8000, and `npm run lint` runs oxlint.
 
 Work on a branch and open a pull request into `main`.
-
-- `.github/workflows/ci.yml` runs on every pull request and on pushes to `main`: backend `pytest`, then frontend lint, tests, and build.
-- `.github/workflows/neo4j.yml` runs the graph tests against a `neo4j:5.26-community` service on pull requests that touch `backend/`.
 
 ## Deployment
 

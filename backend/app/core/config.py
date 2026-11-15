@@ -17,7 +17,6 @@ class Settings(BaseSettings):
     # extra="ignore": the shared .env also holds frontend and tooling keys (VITE_*, GOOGLE_*, AURA_*)
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
-    app_env: str = "development"
     log_level: str = "info"
     # Comma-separated, as in .env and render.yaml; use cors_origin_list
     cors_origins: str = ""
@@ -39,7 +38,6 @@ class Settings(BaseSettings):
     ollama_embed_dimensions: int = 1024
 
     supabase_url: str | None = None
-    supabase_publishable_key: str | None = None
     supabase_secret_key: str | None = None
     supabase_jwks_url: str | None = None
     supabase_storage_bucket: str | None = None

@@ -62,8 +62,8 @@ class _Draft(BaseModel):
     claims: list[_Claim] = Field(max_length=MAX_PASSAGES)
 
 
-# Sent with the prompt so Ollama only lets the model write JSON of this shape. Without it, the 0.8B
-# model added or dropped keys in about 1 of 4 replies (an extra "question", a claim without
+# Sent with the prompt so Ollama only lets the model write JSON of this shape. Without it, the earlier
+# Qwen 0.8B model added or dropped keys in about 1 of 4 replies (an extra "question", a claim without
 # "evidence_ids"), and each of those became a 502. _Draft still validates the reply
 DRAFT_SCHEMA = _Draft.model_json_schema()
 
