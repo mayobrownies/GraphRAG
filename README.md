@@ -24,7 +24,7 @@ The job (`services/ingestion.py`) runs these steps, and writes each step to the 
 
 A failed job removes its partial vectors and graph entry and marks the document `failed`. The `error` field holds the parser's message for an empty, damaged, password-protected, or image-only PDF, and "Indexing failed. Try again." for anything else.
 
-`services/jobs.py` runs one job per document. Starting a new job for a document cancels the old one and waits for it to stop. Jobs check for cancellation before every write, so a deleted or replaced document is never written to. Jobs live in memory, so the backend must run as one process (uvicorn without `--workers`). On startup, any document still marked `processing` is marked `failed`.
+`services/jobs.py` runs one job per document. Upload with `override`, retry, and replace each start a new job, and starting a new job for a document cancels the old one and waits for it to stop. Jobs check for cancellation before every write, so a deleted or replaced document is never written to. Jobs live in memory, so the backend must run as one process (uvicorn without `--workers`). On startup, any document still marked `processing` is marked `failed`.
 
 Deleting a document cancels its job, then removes its vectors, its graph entry, its PDF, and finally its row, which also removes it from every group.
 
@@ -50,6 +50,8 @@ All routes need a Supabase access token as `Authorization: Bearer <token>`. A us
 | `POST /api/documents` (multipart `file`, `override`) | Upload a PDF and start indexing (202) |
 | `GET /api/documents?status=&search=&limit=50&cursor=` | The user's library, newest first, with `next_cursor` for the next page |
 | `GET /api/documents/{id}` | One document with its `status`, `stage`, and `error` |
+| `POST /api/documents/{id}/retry` | Re-index a `failed` document (202); any other status returns 409 |
+| `PUT /api/documents/{id}` (multipart `file`) | Replace the PDF under the same id, keeping its group memberships, and re-index it (202). Returns 409 if another of the user's documents is the same file. If storage fails, the old file stays and the document is marked `failed` |
 | `DELETE /api/documents/{id}` | Delete a document from the library (204) |
 | `GET /api/documents/{id}/download` | A signed URL to the PDF, valid for `SIGNED_URL_EXPIRES_S` (300) seconds |
 | `GET /api/groups` | The user's groups, oldest first, each with `document_ids` |
