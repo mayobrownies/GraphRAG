@@ -13,8 +13,9 @@ from app.schemas.query import AnswerGraph, AnswerResponse, AnswerSource, PaperPa
 
 MAX_QUESTION_CHARS = 2_000
 MAX_PASSAGES = 8
-MAX_SNIPPET_CHARS = 1_800
-MAX_EVIDENCE_JSON_CHARS = 12_000
+# Passages are sent whole. Room for 8 chunks of up to 2,000 characters (chunk_max_chars) with their
+# paper names and JSON keys; about 5,000 tokens, which OLLAMA_CONTEXT_LENGTH must leave room for
+MAX_EVIDENCE_JSON_CHARS = 20_000
 NO_ANSWER = "The selected papers do not provide enough evidence to answer this question."
 
 INSTRUCTIONS = """Answer the question using only the passages in the JSON input below.
@@ -68,14 +69,6 @@ class _Draft(BaseModel):
 DRAFT_SCHEMA = _Draft.model_json_schema()
 
 
-def _shorten(text: str, limit: int) -> str:
-    # Cut at the last space before the limit and mark the cut, so a snippet never ends partway through a word
-    if len(text) <= limit:
-        return text
-    cut = text.rfind(" ", 0, limit)
-    return text[: cut if cut > 0 else limit - 1].rstrip() + "…"
-
-
 def _empty_answer() -> AnswerResponse:
     return AnswerResponse(
         answer=NO_ANSWER, support="none", no_context=True, sources=[],
@@ -90,7 +83,7 @@ def _prepare(passages: Sequence[RetrievedPassage]) -> tuple[str, dict[str, Retri
     budget = 2  # The JSON array's brackets.
     for passage in passages:
         key = (passage.doc_id, passage.chunk_id)
-        snippet = _shorten(passage.text.strip(), MAX_SNIPPET_CHARS)
+        snippet = passage.text.strip()
         if not snippet or key in seen:
             continue
         label = f"E{len(rows) + 1}"

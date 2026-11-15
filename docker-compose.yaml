@@ -20,15 +20,27 @@ services:
   ollama:
     image: ollama/ollama:latest
     environment:
-      # Room for the answer prompt (up to 8 passages, about 3,500 tokens) plus the reply.
-      # The default of 4096 is too tight, and Ollama cuts an overlong prompt from the start, where the instructions are
-      OLLAMA_CONTEXT_LENGTH: 8192
+      # Room for the answer prompt plus the reply. 8 whole passages and the longest question measured
+      # 5,232 tokens, and the longest reply allowed is about 2,600, so 8,192 was too tight.
+      # Ollama cuts an overlong prompt from the start, where the instructions are
+      OLLAMA_CONTEXT_LENGTH: 12288
+      # Keep models in memory between queries; the default unloads them after 5 idle minutes,
+      # and reloading the 8 GB Gemma model makes the next answer wait
+      OLLAMA_KEEP_ALIVE: "-1"
     ports: ["11434:11434"]
     volumes: [ollama_data:/root/.ollama]
+    healthcheck:  # `ollama list` succeeds once the server accepts requests
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
 
   ollama-pull:
     image: ollama/ollama:latest
-    depends_on: [ollama]
+    # Wait for the server; a pull started before it listens fails, and restart "no" never retries it
+    depends_on:
+      ollama: {condition: service_healthy}
     environment:
       OLLAMA_HOST: http://ollama:11434
     entrypoint: ["/bin/sh", "-c", "ollama pull ${OLLAMA_LLM_MODEL:-gemma4:12b} && ollama pull ${OLLAMA_EMBED_MODEL:-qwen3-embedding:0.6b}"]
@@ -47,7 +59,8 @@ services:
     depends_on:
       neo4j: {condition: service_healthy}  # Neo4j takes a few seconds to accept connections
       qdrant: {condition: service_started}
-      ollama: {condition: service_started}
+      # Both models must be downloaded before the backend serves queries
+      ollama-pull: {condition: service_completed_successfully}
     restart: on-failure
     ports: ["8000:8000"]
 
