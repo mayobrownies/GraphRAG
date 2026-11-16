@@ -5,12 +5,13 @@ pydantic>=2.6
 pydantic-settings>=2.2
 PyJWT[crypto]>=2.8
 supabase>=2.4
-neo4j>=5.19
+neo4j>=5.22
 qdrant-client>=1.10
 ollama>=0.6
 langchain>=1.0
 langchain-core>=1.0
 langchain-ollama>=1.0
+langchain-experimental>=0.4
 pypdf>=4.2
 
 python-dotenv>=1.0

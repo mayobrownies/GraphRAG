@@ -1,7 +1,9 @@
 """
 Document ingestion pipeline
 download PDF -> pdf_parser -> embed chunks (models.embed) -> vector_store write
--> graph_store.begin_document, then add_paper with the paper's embedding (graph_schema.Paper) -> mark 'ready'
+-> extract entities and relations from each chunk (extraction.extract, LangChain's LLMGraphTransformer)
+-> graph_store.begin_document, add_chunk for each chunk with entities, then add_paper with the paper's embedding
+(graph_schema.Paper) -> mark 'ready'
 The paper's embedding is the average of its chunk vectors
 Update the status/progress message in document_db at each step
 'ready' is written last: retrieval only uses 'ready' documents, so half-finished work is never visible
@@ -17,12 +19,13 @@ import time
 from dataclasses import dataclass
 
 from app.core.errors import InvalidPdf, JobCancelled
-from app.graph_schema import Paper
+from app.graph_schema import GraphChunk, Paper
 from app.models import Models
 from app.repositories.document_db import DocumentDB
 from app.repositories.document_store import DocumentStore
 from app.repositories.graph_store import GraphStore, StaleGraphWrite
 from app.repositories.vector_store import ChunkVector, VectorStore
+from app.services.extraction import extract, graph_transformer, is_bibliography
 from app.services.jobs import Job
 from app.services.pdf_parser import Chunk, parse_pdf
 
@@ -103,9 +106,18 @@ class Ingestion:
         )
         logger.info("Document %s: saved %d chunks to Qdrant", doc_id, len(chunks))
 
+        extracted = await self._extract(job, chunks)
+
         await self._set_stage(job, "Linking paper")
         job.check()
         revision = await self.graph.begin_document(owner_id, doc_id)
+        for graph_chunk in extracted:
+            job.check()
+            await self.graph.add_chunk(owner_id, revision, graph_chunk)
+        logger.info(
+            "Document %s: saved %d entity mentions and %d relations", doc_id,
+            sum(len(c.entities) for c in extracted), sum(len(c.relations) for c in extracted),
+        )
         job.check()
         links = await self.graph.add_paper(owner_id, revision, Paper(doc_id, row.name, average(embeddings)))
         logger.info("Document %s: added to graph at revision %d with %d links", doc_id, revision, len(links))
@@ -125,6 +137,27 @@ class Ingestion:
             logger.debug("Document %s: embedded %d of %d chunks", job.doc_id, len(embeddings), len(chunks))
         logger.info("Document %s: embedded %d chunks in %.1fs", job.doc_id, len(chunks), time.monotonic() - started)
         return embeddings
+
+    async def _extract(self, job: Job, chunks: list[Chunk]) -> list[GraphChunk]:
+        # Every reply is collected before the graph is touched, so a failure here leaves nothing to clean up
+        # and the old revision stays readable until the new one is written
+        started = time.monotonic()
+        transformer = graph_transformer(self.models.llm)
+        extracted: list[GraphChunk] = []
+        skipped = []
+        for number, chunk in enumerate(chunks, 1):
+            await self._set_stage(job, f"Extracting entities ({number} of {len(chunks)})")
+            if is_bibliography(chunk.text):
+                skipped.append(chunk.chunk_id)
+                continue
+            result = await extract(transformer, chunk)
+            if result.entities:
+                extracted.append(result)
+        logger.info(
+            "Document %s: extracted entities from %d of %d chunks in %.1fs; skipped reference chunks %s",
+            job.doc_id, len(extracted), len(chunks), time.monotonic() - started, skipped,
+        )
+        return extracted
 
     async def _set_stage(self, job: Job, stage: str) -> None:
         job.check()

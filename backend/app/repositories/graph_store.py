@@ -1,16 +1,27 @@
-"""Async Neo4j storage for the paper graph.
+"""Async Neo4j storage for the paper graph and the entity graph extracted from each paper's chunks.
 
+(:Paper)-[:HAS_CHUNK]->(:KGChunk)-[:MENTIONS]->(:KGEntity), and relation edges between entities
+(USES, EXTENDS, ...) that carry the account, doc_id, chunk_id and page of the chunk they came from.
+Both graphs share the Paper revision, so one fence stops a replaced or deleted job writing either.
 Reads trust the given doc_ids, so callers must pass only authorized, ready ones.
 """
 from dataclasses import dataclass
+import re
 
 from neo4j import AsyncDriver, AsyncGraphDatabase, Query
 
-from app.graph_schema import MIN_WEIGHT, Paper, normalize_name, required_text
+from app.graph_schema import MIN_WEIGHT, RELATIONS, GraphChunk, Paper, normalize_name, required_text
+
+# Relation labels are a fixed allowlist, so they are the only text placed into Cypher
+RELATION_TYPES = "|".join(relation.upper() for relation in RELATIONS)
 
 CONSTRAINTS = (
     "CREATE CONSTRAINT paper_doc_id IF NOT EXISTS FOR (p:Paper) REQUIRE p.doc_id IS UNIQUE",
     "CREATE CONSTRAINT paper_graph_lock IF NOT EXISTS FOR (l:PaperGraphLock) REQUIRE l.name IS UNIQUE",
+    "CREATE CONSTRAINT kg_entity_id IF NOT EXISTS FOR (e:KGEntity) REQUIRE e.entity_id IS UNIQUE",
+    "CREATE CONSTRAINT kg_chunk_key IF NOT EXISTS FOR (c:KGChunk) REQUIRE c.key IS UNIQUE",
+    # Keyword index over entity names, as in the GraphRAG tutorial, to find the entities a question names
+    "CREATE FULLTEXT INDEX kg_entity_name IF NOT EXISTS FOR (e:KGEntity) ON EACH [e.name]",
 )
 
 
@@ -31,6 +42,9 @@ class GraphStore:
         return cls(AsyncGraphDatabase.driver(
             uri, auth=(username, password), connection_timeout=10,
             connection_acquisition_timeout=15, max_transaction_retry_time=15,
+            # Traversal names every allowed relation type, and Neo4j warns on each query about types no paper
+            # has produced yet, such as the biomedical ones in an AI-only library
+            notifications_disabled_classifications=["UNRECOGNIZED"],
         ), database)
 
     async def close(self):
@@ -78,8 +92,20 @@ class GraphStore:
     async def _remove_edges(self, tx, doc_id):
         await self._run(tx, "MATCH (:Paper {doc_id:$doc_id})-[r:ASSOCIATED_WITH]-() DELETE r", doc_id=doc_id)
 
+    async def _remove_entities(self, tx, account, doc_id):
+        # Relation edges and chunks belong to one paper; an entity goes only when no chunk mentions it,
+        # so entities shared with the account's other papers stay
+        await self._run(tx, f"MATCH ()-[r:{RELATION_TYPES}]->() WHERE r.account=$account AND r.doc_id=$doc_id DELETE r",
+                        account=account, doc_id=doc_id)
+        await self._run(tx, "MATCH (c:KGChunk {account:$account, doc_id:$doc_id}) DETACH DELETE c",
+                        account=account, doc_id=doc_id)
+        await self._run(tx, """
+            MATCH (e:KGEntity {account:$account}) WHERE NOT EXISTS { MATCH (:KGChunk)-[:MENTIONS]->(e) }
+            DETACH DELETE e
+        """, account=account)
+
     async def begin_document(self, account: str, doc_id: str) -> int:
-        """Start a new revision and clear the paper's old embedding and edges."""
+        """Start a new revision and clear the paper's old embedding, edges and entity data."""
         required_text(account, "account")
         self._scope([doc_id])
         async def begin(tx):
@@ -92,6 +118,7 @@ class GraphStore:
                 RETURN p.revision AS revision
             """, account=account, doc_id=doc_id)
             await self._remove_edges(tx, doc_id)
+            await self._remove_entities(tx, account, doc_id)
             return rows[0]["revision"]
         return await self._write(begin)
 
@@ -126,6 +153,52 @@ class GraphStore:
             """, doc_id=paper.doc_id, account=account, min_weight=min_weight)
         return await self._write(insert)
 
+    async def add_chunk(self, account: str, revision: int, chunk: GraphChunk) -> None:
+        """Store one chunk's entities and relations under the paper's current revision."""
+        required_text(account, "account")
+        if type(revision) is not int or revision < 1:
+            raise ValueError("revision must be a positive integer")
+        key = f"{chunk.doc_id}/{chunk.chunk_id}"
+        entities = [
+            {"entity_id": e.id_for(account), "name": e.name, "key": e.key, "type": e.type} for e in chunk.entities
+        ]
+        by_relation: dict[str, list[dict]] = {}
+        for r in chunk.relations:
+            by_relation.setdefault(r.relation, []).append(
+                {"source": r.source.id_for(account), "target": r.target.id_for(account)}
+            )
+        async def insert(tx):
+            # The same lock as add_paper, so a paper's removal can't delete an entity this chunk is about to mention
+            await self._lock(tx, account)
+            rows = await self._run(tx, """
+                MATCH (p:Paper {doc_id:$doc_id})
+                WHERE p.active=true AND p.revision=$revision AND p.account=$account
+                CREATE (p)-[:HAS_CHUNK]->(:KGChunk {key:$key, account:$account, doc_id:$doc_id,
+                    chunk_id:$chunk_id, page:$page})
+                RETURN p.doc_id AS doc_id
+            """, doc_id=chunk.doc_id, revision=revision, account=account, key=key,
+                chunk_id=chunk.chunk_id, page=chunk.page)
+            if not rows:
+                raise StaleGraphWrite("Document revision is no longer active")
+            # The first name seen for an entity is the one shown; the key is what merges papers
+            await self._run(tx, """
+                MATCH (c:KGChunk {key:$key})
+                UNWIND $entities AS item
+                MERGE (e:KGEntity {entity_id:item.entity_id})
+                ON CREATE SET e.account=$account, e.name=item.name, e.key=item.key, e.type=item.type
+                MERGE (c)-[:MENTIONS]->(e)
+            """, key=key, entities=entities, account=account)
+            for relation, pairs in by_relation.items():
+                # relation passed graph_schema's allowlist, so it is one of RELATION_TYPES
+                await self._run(tx, f"""
+                    UNWIND $pairs AS pair
+                    MATCH (a:KGEntity {{entity_id:pair.source, account:$account}}),
+                          (b:KGEntity {{entity_id:pair.target, account:$account}})
+                    CREATE (a)-[:{relation.upper()} {{account:$account, doc_id:$doc_id,
+                        chunk_id:$chunk_id, page:$page}}]->(b)
+                """, pairs=pairs, account=account, doc_id=chunk.doc_id, chunk_id=chunk.chunk_id, page=chunk.page)
+        await self._write(insert)
+
     async def delete_document(self, account: str, doc_id: str):
         """Leave a tombstone so a late job cannot recreate the paper."""
         required_text(account, "account")
@@ -139,6 +212,7 @@ class GraphStore:
                 REMOVE p.embedding, p.name, p.search_name
             """, account=account, doc_id=doc_id)
             await self._remove_edges(tx, doc_id)
+            await self._remove_entities(tx, account, doc_id)
         await self._write(delete)
 
     async def graph(self, doc_ids: list[str], text: str = "", limit: int = 50, per_paper: int = 5) -> dict:
@@ -170,19 +244,61 @@ class GraphStore:
         """, ids=ids, per_paper=per_paper)
         return {"nodes": nodes, "edges": edges}
 
-    async def neighbors(self, doc_ids: list[str], seed_ids: list[str], per_paper: int = 5) -> list[dict]:
-        """Each seed's strongest links to other selected papers."""
+    async def traverse(self, account: str, doc_ids: list[str], entity_ids: list[str],
+                       hops: int = 2, limit: int = 20) -> list[dict]:
+        """Paths of 1 to hops relation edges from the seeds, those linking two papers first, then shortest first.
+        Every edge must come from a selected paper."""
+        required_text(account, "account")
         docs = self._scope(doc_ids)
-        seeds = self._scope(seed_ids, "seed_id")
-        self._limit(per_paper, "per_paper")
+        seeds = self._scope(entity_ids, "entity_id")
+        self._limit(limit)
+        if hops not in (1, 2) or type(hops) is not int:
+            raise ValueError("hops must be 1 or 2")
         if not docs or not seeds:
             return []
+        # Only the validated hop count and the fixed relation types enter the template. Paths that link papers
+        # rank first: a seed such as BERT has over 20 one-hop paths inside its own paper, which crowded out
+        # "BERT uses Transformer, evaluated on WMT 2014" across the two papers
+        return await self._read(f"""
+            MATCH p=(seed:KGEntity {{account:$account}})-[:{RELATION_TYPES}*1..{hops}]-(:KGEntity)
+            WHERE seed.entity_id IN $seeds
+                AND all(r IN relationships(p) WHERE r.account=$account AND r.doc_id IN $doc_ids)
+                AND all(n IN nodes(p) WHERE single(m IN nodes(p) WHERE m=n))
+            WITH p, size(reduce(papers = [], r IN relationships(p) |
+                CASE WHEN r.doc_id IN papers THEN papers ELSE papers + r.doc_id END)) AS papers
+            ORDER BY papers DESC, length(p), [n IN nodes(p) | n.key], [r IN relationships(p) | r.chunk_id] LIMIT $limit
+            RETURN [n IN nodes(p) | {{id:n.entity_id, name:n.name, type:n.type}}] AS nodes,
+                [r IN relationships(p) | {{source:startNode(r).entity_id, target:endNode(r).entity_id,
+                    relation:toLower(type(r)), doc_id:r.doc_id, chunk_id:r.chunk_id, page:r.page}}] AS rels
+        """, account=account, doc_ids=docs, seeds=seeds, limit=limit)
+
+    async def entities_named(self, account: str, doc_ids: list[str], question: str, limit: int = 50) -> list[dict]:
+        """Entities of the selected papers whose names share a word with the question, from the full-text index."""
+        required_text(account, "account")
+        docs = self._scope(doc_ids)
+        self._limit(limit)
+        # Only lowercase word characters reach Lucene, so the question can't add operators or change the query
+        words = list(dict.fromkeys(word.lower() for word in re.findall(r"\w+", question)))[:200]
+        if not docs or not words:
+            return []
         return await self._read("""
-            MATCH (s:Paper)-[r:ASSOCIATED_WITH]-(o:Paper)
-            WHERE s.doc_id IN $seeds AND s.doc_id IN $doc_ids AND o.doc_id IN $doc_ids
-            WITH s, r, o ORDER BY r.weight DESC, o.doc_id
-            WITH s, collect({doc_id:o.doc_id, name:o.name, weight:r.weight})[..$per_paper] AS linked
-            UNWIND linked AS link
-            RETURN s.doc_id AS seed, link.doc_id AS doc_id, link.name AS name, link.weight AS weight
-            ORDER BY seed, weight DESC, doc_id
-        """, doc_ids=docs, seeds=seeds, per_paper=per_paper)
+            CALL db.index.fulltext.queryNodes('kg_entity_name', $terms, {limit:$limit}) YIELD node
+            WHERE node.account=$account AND EXISTS {
+                MATCH (c:KGChunk)-[:MENTIONS]->(node) WHERE c.account=$account AND c.doc_id IN $doc_ids
+            }
+            RETURN node.entity_id AS id, node.key AS key
+        """, terms=" OR ".join(words), account=account, doc_ids=docs, limit=limit)
+
+    async def chunk_entities(self, account: str, doc_ids: list[str], chunk_ids: list[str]) -> list[str]:
+        """Ids of the entities the given chunks of the selected papers mention."""
+        required_text(account, "account")
+        docs = self._scope(doc_ids)
+        chunks = self._scope(chunk_ids, "chunk_id")
+        if not docs or not chunks:
+            return []
+        rows = await self._read("""
+            MATCH (c:KGChunk {account:$account})-[:MENTIONS]->(e:KGEntity)
+            WHERE c.doc_id IN $doc_ids AND c.chunk_id IN $chunk_ids
+            RETURN DISTINCT e.entity_id AS id ORDER BY id
+        """, account=account, doc_ids=docs, chunk_ids=chunks)
+        return [row["id"] for row in rows]

@@ -1,24 +1,27 @@
-"""Retrieve evidence from one owned group and pass it to answer generation."""
+"""Retrieve evidence from one owned group and pass it to answer generation.
+
+GraphRAG: the vector search's top chunks, plus the chunks behind relation edges found by walking
+1 to 2 hops from the entities the question names (or, when it names none, the top chunks' entities).
+"""
 
 import asyncio
+import re
 from dataclasses import dataclass
 from math import isfinite
 
+from app.graph_schema import entity_key
 from app.models import Models
 from app.repositories.document_db import DocumentDB, DocumentStatus
 from app.repositories.graph_store import GraphStore
 from app.repositories.vector_store import SearchResult, VectorStore
-from app.schemas.groups import PaperNode
 from app.schemas.query import AnswerResponse
 from app.services.generation import MAX_PASSAGES, MAX_QUESTION_CHARS, GraphHop, RetrievedPassage, generate_answer
 
-MAX_SEEDS = 3
-# Each starting paper's strongest links to follow. Every paper in a small group is usually linked to
-# every other, so following more than the strongest 2 reaches almost the whole group
-NEIGHBORS_PER_SEED = 2
+SEED_CHUNKS = 3
+MAX_PATHS = 20
 GRAPH_PASSAGE_SLOTS = 2
-# A chunk found through a link is used only if its score for the question is within this much cosine
-# similarity of the weakest direct chunk, so the graph adds near misses from linked papers, never
+# A chunk found through the graph is used only if its score for the question is within this much cosine
+# similarity of the weakest direct chunk, so the graph adds near misses, never
 # unrelated text. On 5 test questions over the AI papers, on-topic linked chunks trailed the 8th direct
 # chunk by 0.004 to 0.026 and off-topic ones by 0.050 to 0.161
 GRAPH_SCORE_MARGIN = 0.03
@@ -65,24 +68,22 @@ class Retrieval:
             return []
 
         linked = []
-        paths: dict[str, tuple[str, float]] = {}
+        via: dict[tuple[str, str], GraphHop] = {}
         if use_graph:
-            seed_ids = list(dict.fromkeys(hit.doc_id for hit in direct))[:MAX_SEEDS]
-            direct_docs = {hit.doc_id for hit in direct}
-            ready = set(doc_ids)
-            for link in await self.graph.neighbors(doc_ids, seed_ids, per_paper=NEIGHBORS_PER_SEED):
-                target, seed, weight = link["doc_id"], link["seed"], link["weight"]
-                if target not in ready or target in direct_docs or seed not in seed_ids or not -1 <= weight <= 1:
-                    continue
-                # Use the strongest actual path if more than one seed found this paper.
-                if target not in paths or weight > paths[target][1]:
-                    paths[target] = (seed, weight)
-            if paths:
+            seeds = await self._seeds(account, doc_ids, question, direct)
+            for path in await self.graph.traverse(account, doc_ids, seeds, hops=2, limit=MAX_PATHS):
+                hop = GraphHop.model_validate(path)
+                # Paths come ranked, those linking papers first, so each chunk keeps the best path that reached it
+                # A chunk's path ends at the chunk's own edge; hops past it didn't lead to the chunk
+                for i, rel in enumerate(hop.rels):
+                    via.setdefault((rel.doc_id, rel.chunk_id), GraphHop(nodes=hop.nodes[: i + 2], rels=hop.rels[: i + 1]))
+            if via:
+                # Rank the chunks behind the walked edges by the question, and keep the best for the graph slots
                 floor = min(hit.score for hit in direct) - GRAPH_SCORE_MARGIN
                 linked = [
-                    hit for hit in _usable_hits(
-                        await self.vectors.search(query_vector, account, list(paths), MAX_PASSAGES), set(paths),
-                    )
+                    hit for hit in _usable_hits(await self.vectors.search(
+                        query_vector, account, doc_ids, GRAPH_PASSAGE_SLOTS, chunk_ids=[chunk for _, chunk in via],
+                    ), set(doc_ids))
                     if hit.score >= floor
                 ]
 
@@ -92,28 +93,38 @@ class Retrieval:
         names = {doc.id: doc.name for doc in documents if doc is not None and doc.status == DocumentStatus.READY}
         direct_passages = []
         graph_passages = []
+        # A graph chunk that the vector search also found moves to a graph slot. Every passage the walk
+        # reached carries its path, including vector hits in their own place, so a cited one shows its path
         seen = set()
-        for hit in direct + linked:
+        for hit, origin in [(hit, "graph") for hit in linked] + [(hit, "vector") for hit in direct]:
             key = (hit.doc_id, hit.chunk_id)
             if key in seen or hit.doc_id not in names:
                 continue
-            via = None
-            if hit.doc_id in paths:
-                seed, weight = paths[hit.doc_id]
-                if seed not in names:
-                    continue
-                via = GraphHop(seed=PaperNode(doc_id=seed, name=names[seed]), weight=weight)
-            (graph_passages if via else direct_passages).append(RetrievedPassage(
+            (graph_passages if origin == "graph" else direct_passages).append(RetrievedPassage(
                 doc_id=hit.doc_id, doc_name=names[hit.doc_id], chunk_id=hit.chunk_id,
-                page=hit.page, text=hit.text, via=via,
+                page=hit.page, text=hit.text, via=via.get(key),
             ))
             seen.add(key)
-        # The first search already ranks all eligible papers by vector score.
         # Reserve space for graph discoveries or a full vector result would
         # crowd them out. Keep the best direct hits first in the prompt.
         return (
             direct_passages[:2] + graph_passages[:GRAPH_PASSAGE_SLOTS] + direct_passages[2:]
         )[:MAX_PASSAGES]
+
+    async def _seeds(self, account: str, doc_ids: list[str], question: str, direct: list[SearchResult]) -> list[str]:
+        # The entities named in the question: the full-text index finds candidates sharing a word, and a
+        # candidate counts only when its whole name appears in the question, so "BERT" doesn't match "RoBERTa"
+        def words(text: str) -> str:
+            return " " + " ".join(re.findall(r"\w+", entity_key(text))) + " "
+        asked = words(question)
+        named = [
+            row["id"] for row in await self.graph.entities_named(account, doc_ids, question)
+            if words(row["key"]).strip() and words(row["key"]) in asked
+        ]
+        if named:
+            return named
+        top = [hit.chunk_id for hit in direct[:SEED_CHUNKS]]
+        return await self.graph.chunk_entities(account, doc_ids, top)
 
     async def answer(
         self, account: str, group_id: str, question: str, *, use_graph: bool = True,

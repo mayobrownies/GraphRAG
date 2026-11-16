@@ -1,7 +1,7 @@
 """
 Qdrant
 Create the collection with the embedding size passed in by the caller, upsert chunk vectors with a payload
-(doc_id, chunk_id, page, account, text), search filtered by account and doc ids, and delete by doc id
+(doc_id, chunk_id, page, account, text), search filtered by account, doc ids and optionally chunk ids, and delete by doc id
 Point ids are uuid5 of the chunk id (Qdrant only accepts UUIDs or ints), so inserting a chunk again overwrites its point
 That doesn't remove chunks a new version of the PDF no longer has, so re-indexing still deletes the doc id first
 """
@@ -112,21 +112,24 @@ class VectorStore:
         return result.status == UpdateStatus.COMPLETED
 
     async def search(
-        self, query_vector: list[float], account: str, doc_ids: list[str], limit: int
+        self, query_vector: list[float], account: str, doc_ids: list[str], limit: int,
+        chunk_ids: list[str] | None = None,
     ) -> list[SearchResult]:
         # Never search without a doc filter, so results stay within the allowed documents
         # The account filter is a second check, in case a caller ever passes another user's doc id
-        if not doc_ids:
+        # chunk_ids ranks only those chunks, such as the ones behind graph edges
+        if not doc_ids or chunk_ids == []:
             return []
+        conditions = [
+            FieldCondition(key="account", match=MatchValue(value=account)),
+            FieldCondition(key="doc_id", match=MatchAny(any=doc_ids)),
+        ]
+        if chunk_ids:
+            conditions.append(FieldCondition(key="chunk_id", match=MatchAny(any=chunk_ids)))
         response = await self.client.query_points(
             collection_name=self.collection,
             query=query_vector,
-            query_filter=Filter(
-                must=[
-                    FieldCondition(key="account", match=MatchValue(value=account)),
-                    FieldCondition(key="doc_id", match=MatchAny(any=doc_ids)),
-                ]
-            ),
+            query_filter=Filter(must=conditions),
             limit=limit,
             with_payload=True,
         )
