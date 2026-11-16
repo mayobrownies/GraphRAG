@@ -24,7 +24,7 @@ export default function GraphView({ nodes, edges, highlightNodes = [], highlight
       maxZoom: 1.5,
       style: [
         { selector: "node", style: { label: "data(name)", "font-size": 10, "background-color": "#2457d6", width: 18, height: 18, "text-valign": "bottom", "text-margin-y": 4 } },
-        { selector: "edge", style: { label: "data(label)", "font-size": 8, width: "mapData(weight, 0.3, 1, 1, 6)", "line-color": "#c0c6d0", "curve-style": "bezier" } },
+        { selector: "edge", style: { label: "data(label)", "font-size": 8, width: "data(width)", "line-color": "#c0c6d0", "curve-style": "bezier" } },
         { selector: "node.hl", style: { "background-color": "#f04438", width: 22, height: 22 } },
         { selector: "edge.hl", style: { "line-color": "#f04438" } },
         { selector: "node.sel", style: { "border-width": 3, "border-color": "#111827", width: 24, height: 24, "font-weight": "bold" } },
@@ -54,11 +54,18 @@ export default function GraphView({ nodes, edges, highlightNodes = [], highlight
     const c = cy.current;
     if (!c) return;
     const nodeIds = new Set(nodes.map((n) => n.doc_id));
+    const shown = edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
+    // Widths span the weights on screen, not the full 0.3 to 1 range: similar papers all score about
+    // 0.55 to 0.85, which made every line look equally thick. Thinnest is the weakest link shown, thickest the strongest
+    const low = Math.min(...shown.map((e) => e.weight));
+    const high = Math.max(...shown.map((e) => e.weight));
+    const width = (w) => (high > low ? 1.5 + (4.5 * (w - low)) / (high - low) : 3.5);
     c.elements().remove();
     c.add([
       ...nodes.map((n) => ({ data: { id: n.doc_id, name: n.name } })),
-      ...edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target))
-        .map((e, i) => ({ data: { id: `e${i}-${e.source}-${e.target}`, source: e.source, target: e.target, weight: e.weight, label: e.weight.toFixed(2) } })),
+      ...shown.map((e, i) => ({
+        data: { id: `e${i}-${e.source}-${e.target}`, source: e.source, target: e.target, weight: e.weight, width: width(e.weight), label: e.weight.toFixed(2) },
+      })),
     ]);
     placeNodes(c, { w: box.current?.clientWidth, h: box.current?.clientHeight });
   }, [graphKey]);
