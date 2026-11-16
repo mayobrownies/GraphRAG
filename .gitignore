@@ -22,3 +22,6 @@ venv/
 .vscode/
 
 /.vs
+
+# Local planning notes
+notes/

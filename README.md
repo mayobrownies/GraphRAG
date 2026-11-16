@@ -33,8 +33,8 @@ Deleting a document cancels its job, then removes its vectors, its graph entry, 
 `POST /api/query` takes `{group_id, question}`, with a question of 1 to 2,000 characters. Retrieval (`services/retrieval.py`) runs over the group's `ready` papers only:
 
 1. The question is embedded, and Qdrant returns the 8 closest chunks from those papers.
-2. The first 3 distinct papers among those chunks become seeds. `graph_store.neighbors` returns the 3 strongest links of each seed.
-3. Linked papers that the first search did not reach get a second vector search.
+2. The first 3 distinct papers among those chunks become seeds. `graph_store.neighbors` returns the 2 strongest links of each seed (`NEIGHBORS_PER_SEED`).
+3. Linked papers that the first search did not reach get a second vector search. A linked chunk is kept only if its score is within 0.03 (`GRAPH_SCORE_MARGIN`) of the weakest direct chunk.
 4. The prompt holds at most 8 passages: the 2 best direct chunks, up to 2 chunks found through the graph, then the remaining direct chunks.
 
 Generation (`services/generation.py`) sends the passages to the chat model as JSON. Passages are sent whole, and the evidence limit of 20,000 characters fits 8 full chunks. `OLLAMA_CONTEXT_LENGTH` is 12,288 tokens, enough for that prompt and the longest reply. The model returns claims, each with the evidence IDs that support it. The backend numbers the citations itself and drops any claim that cites an unknown ID, which lowers `support` to `partial`. With no usable passages, the model is not called and the answer says the papers do not hold enough evidence. A model reply that is not valid JSON returns 502.
@@ -60,7 +60,7 @@ All routes need a Supabase access token as `Authorization: Bearer <token>`. A us
 | `DELETE /api/groups/{id}` | Delete a group (204) |
 | `PUT /api/groups/{id}/documents/{doc_id}` | Add a library paper; adding twice is harmless |
 | `DELETE /api/groups/{id}/documents/{doc_id}` | Remove a paper from the group |
-| `GET /api/groups/{id}/graph?search=&limit=50&per_paper=5` | The group's `ready` papers and their strongest links: `{nodes: [{doc_id, name}], edges: [{source, target, weight}]}` |
+| `GET /api/groups/{id}/graph?search=&limit=50&per_paper=2` | The group's `ready` papers and their strongest links: `{nodes: [{doc_id, name}], edges: [{source, target, weight}]}` |
 | `POST /api/query` `{group_id, question}` | A cited answer from the group's papers |
 | `GET /health` | `{"status": "ok"}`, outside `/api` and without a token |
 

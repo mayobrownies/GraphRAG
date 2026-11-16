@@ -111,7 +111,7 @@ async def group_graph(
     search: str = Query("", max_length=200),
     limit: int = Query(50, ge=1, le=200),
     # How many of each paper's strongest links to keep
-    per_paper: int = Query(5, ge=1, le=200),
+    per_paper: int = Query(2, ge=1, le=200),
     user: User = Depends(current_user),
     db: DocumentDB = Depends(get_document_db),
     graph: GraphStore = Depends(get_graph_store),
