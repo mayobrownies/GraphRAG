@@ -4,8 +4,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.groups import PaperEdge, PaperGraph
-
 Support = Literal["full", "partial", "none"]
 SourceOrigin = Literal["vector", "graph"]
 
@@ -19,13 +17,32 @@ class AnswerSource(BaseModel):
     snippet: str
 
 
-class PaperPath(BaseModel):
+class EntityNode(BaseModel):
+    id: str
+    name: str
+    type: str
+
+
+class EntityEdge(BaseModel):
+    # A relation from one chunk, so the edge can be checked against the page it came from
+    source: str
+    target: str
+    relation: str
+    doc_id: str
+    chunk_id: str
+    page: int = Field(ge=1)
+
+
+class EntityPath(BaseModel):
+    # Entity ids in walk order, and the edges walked between them
     nodes: list[str]
-    rels: list[PaperEdge]
+    rels: list[EntityEdge]
 
 
-class AnswerGraph(PaperGraph):
-    paths: list[PaperPath]
+class AnswerGraph(BaseModel):
+    nodes: list[EntityNode]
+    edges: list[EntityEdge]
+    paths: list[EntityPath]
 
 
 class AnswerResponse(BaseModel):

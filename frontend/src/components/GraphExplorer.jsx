@@ -82,18 +82,18 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
     attempt(async () => replaceGroup(await (inGroup ? api.addToGroup : api.removeFromGroup)(groupId, docId)));
 
   // The last answer, if it was asked over this group: every paper it cited is highlighted, plus the
-  // graph links retrieval followed to reach papers through the graph. An answer built only from
-  // direct matches has no links, so highlighting just the links would often show nothing.
+  // papers whose relations its graph path walked. The path runs between entities, not papers, so no
+  // paper link is highlighted.
   const answerHere = lastAnswer && lastAnswer.groupId === groupId ? lastAnswer : null;
-  // A link's start paper is highlighted with it but may not be cited, so cited papers are counted apart.
+  // A paper behind the graph path is highlighted but may not be cited, so cited papers are counted apart.
   const hl = useMemo(() => {
     if (!showPath || !answerHere) return { nodes: [], edges: [], cited: [] };
     const { sources = [], graph: g } = answerHere.result;
     const paths = g?.paths || [];
     const cited = [...new Set(sources.map((s) => s.doc_id))];
     return {
-      nodes: [...new Set([...cited, ...paths.flatMap((p) => p.nodes)])],
-      edges: paths.flatMap((p) => p.rels),
+      nodes: [...new Set([...cited, ...paths.flatMap((p) => p.rels.map((r) => r.doc_id))])],
+      edges: [],
       cited,
     };
   }, [showPath, answerHere]);
@@ -186,7 +186,7 @@ export default function GraphExplorer({ docs, setDocs, groups, setGroups, active
         {showPath && answerHere && (
           <p className="muted hl-note">
             <span className="hl-swatch" aria-hidden="true" /> {hl.cited.length} paper(s) cited by the last answer
-            {hl.edges.length > 0 && `, ${hl.edges.length} graph link(s) it followed`}: "{answerHere.asked}"
+            {hl.nodes.length > hl.cited.length && `, ${hl.nodes.length - hl.cited.length} more behind its graph path`}: "{answerHere.asked}"
           </p>
         )}
         {graphError && <div className="err">Could not load the graph: {graphError}</div>}
