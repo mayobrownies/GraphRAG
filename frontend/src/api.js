@@ -2,6 +2,9 @@ import { supabase } from "./supabase";
 
 // Empty locally (Vite proxy or nginx forwards /api). Set to the Render URL for the Netlify build.
 const API_URL = import.meta.env.VITE_API_URL || "";
+// The Graph Explorer draws each paper's strongest links only. Matches NEIGHBORS_PER_SEED in
+// retrieval.py, so the map shows the same links retrieval can follow
+const LINKS_PER_PAPER = 2;
 
 // Shared fetch wrapper used by every call below. It attaches the Supabase access token, sends JSON when
 // options.json is given, and turns error responses into an Error carrying .status and .detail
@@ -62,7 +65,7 @@ export const api = {
   removeFromGroup: (id, docId) => request(`/api/groups/${id}/documents/${docId}`, { method: "DELETE" }),
   // Paper graph of a group's ready papers, optionally filtered by paper name
   groupGraph: (id, search = "") =>
-    request(`/api/groups/${id}/graph?search=${encodeURIComponent(search)}&limit=50&per_paper=5`),
+    request(`/api/groups/${id}/graph?search=${encodeURIComponent(search)}&limit=50&per_paper=${LINKS_PER_PAPER}`),
   // Ask a question over the papers of one group
   query: (question, group_id) => request("/api/query", { method: "POST", json: { question, group_id } }),
   // Run the same question through Standard RAG and GraphRAG over one group for the Benchmarks tab

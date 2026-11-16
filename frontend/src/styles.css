@@ -104,3 +104,4 @@ button.small { padding:5px 10px; font-size:13px; }
 button.link.doc-link { color:inherit; padding:0; text-align:left; }
 /* The question an answer belongs to, shown above it */
 .asked { margin:0 0 8px; font-weight:500; }
+.paper-origins { margin:6px 0 0; padding-left:18px; font-size:13px; }

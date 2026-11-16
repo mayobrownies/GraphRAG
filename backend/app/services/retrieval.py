@@ -13,8 +13,15 @@ from app.schemas.query import AnswerResponse
 from app.services.generation import MAX_PASSAGES, MAX_QUESTION_CHARS, GraphHop, RetrievedPassage, generate_answer
 
 MAX_SEEDS = 3
-NEIGHBORS_PER_SEED = 3
+# Each starting paper's strongest links to follow. Every paper in a small group is usually linked to
+# every other, so following more than the strongest 2 reaches almost the whole group
+NEIGHBORS_PER_SEED = 2
 GRAPH_PASSAGE_SLOTS = 2
+# A chunk found through a link is used only if its score for the question is within this much cosine
+# similarity of the weakest direct chunk, so the graph adds near misses from linked papers, never
+# unrelated text. On 5 test questions over the AI papers, on-topic linked chunks trailed the 8th direct
+# chunk by 0.004 to 0.026 and off-topic ones by 0.050 to 0.161
+GRAPH_SCORE_MARGIN = 0.03
 
 
 class GroupNotFound(LookupError):
@@ -71,9 +78,13 @@ class Retrieval:
                 if target not in paths or weight > paths[target][1]:
                     paths[target] = (seed, weight)
             if paths:
-                linked = _usable_hits(
-                    await self.vectors.search(query_vector, account, list(paths), MAX_PASSAGES), set(paths),
-                )
+                floor = min(hit.score for hit in direct) - GRAPH_SCORE_MARGIN
+                linked = [
+                    hit for hit in _usable_hits(
+                        await self.vectors.search(query_vector, account, list(paths), MAX_PASSAGES), set(paths),
+                    )
+                    if hit.score >= floor
+                ]
 
         # Use library titles and discard papers that stopped being ready during retrieval.
         ids = {hit.doc_id for hit in direct + linked}

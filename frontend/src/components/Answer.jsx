@@ -24,14 +24,26 @@ export async function openSource(docId, page) {
 export default function Answer({ result, showGraph = true }) {
   if (!result) return null;
   const g = result.graph || { nodes: [], edges: [], paths: [] };
-  // Flatten every path into the paper ids and {source,target} links to highlight inside the graph view.
-  const pathNodes = g.paths.flatMap((p) => p.nodes);
-  const pathEdges = g.paths.flatMap((p) => p.rels);
+  const sources = result.sources || [];
+  // Every cited paper, plus the start of each graph link the answer followed. A paper found by direct
+  // search was reached without a link, so it stands alone; the red lines are the links retrieval followed.
+  const papers = new Map(sources.map((s) => [s.doc_id, { doc_id: s.doc_id, name: s.doc_name }]));
+  g.nodes.forEach((n) => papers.has(n.doc_id) || papers.set(n.doc_id, n));
+  const nodes = [...papers.values()];
+  const cited = new Set(sources.map((s) => s.doc_id));
+  // Each link runs from the paper retrieval started at (source) to the paper it reached (target)
+  const reachedBy = new Map(g.edges.map((e) => [e.target, e]));
+  const how = (n) => {
+    const link = reachedBy.get(n.doc_id);
+    if (!cited.has(n.doc_id)) return "not cited; a followed link starts here";
+    if (link) return `reached through ${papers.get(link.source)?.name || "a linked paper"} (link ${link.weight.toFixed(2)})`;
+    return "found directly by search";
+  };
   return (
     <div>
       <p style={{ whiteSpace: "pre-wrap" }}>{result.answer}</p>
       {result.no_context && <div className="warn">No supporting evidence was found, so no answer was generated.</div>}
-      {result.support === "partial" && <div className="warn">Partial support: the evidence shown is insufficient.</div>}
+      {result.support === "partial" && <div className="warn">Partial support: some parts of the question aren't covered by these passages.</div>}
       {result.sources?.length > 0 && <h3 style={{ fontSize: 14 }}>Sources</h3>}
       {result.sources?.map((s) => (
         <div className="src" key={s.chunk_id}>
@@ -40,10 +52,15 @@ export default function Answer({ result, showGraph = true }) {
           <div className="muted">{s.snippet}</div>
         </div>
       ))}
-      {showGraph && g.nodes.length > 0 && (
+      {showGraph && nodes.length > 0 && (
         <>
-          <h3 style={{ fontSize: 14 }}>Graph path used ({g.nodes.length} papers, {g.edges.length} links)</h3>
-          <GraphView nodes={g.nodes} edges={g.edges} highlightNodes={pathNodes} highlightEdges={pathEdges} />
+          <h3 style={{ fontSize: 14 }}>
+            Papers used ({cited.size} cited, {g.edges.length} graph link{g.edges.length === 1 ? "" : "s"} followed)
+          </h3>
+          <GraphView nodes={nodes} edges={g.edges} highlightNodes={nodes.map((n) => n.doc_id)} highlightEdges={g.edges} />
+          <ul className="muted paper-origins">
+            {nodes.map((n) => <li key={n.doc_id}><strong>{n.name}</strong>: {how(n)}</li>)}
+          </ul>
         </>
       )}
     </div>
