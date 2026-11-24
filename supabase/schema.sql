@@ -1,6 +1,6 @@
 -- Supabase Postgres schema. Run in the Supabase SQL editor; the script must be safe to run more than once
 -- (create ... if not exists for tables and indexes, drop policy if exists before each create policy)
--- Also create a PRIVATE storage bucket; its name must match SUPABASE_STORAGE_BUCKET in .env and render.yaml
+-- Also create a PRIVATE storage bucket; its name must match SUPABASE_STORAGE_BUCKET in .env
 -- profiles: one row per account (id = auth.users id), custom username unique and 3-30 characters
 --   Created on first sign-in, either by a trigger on auth.users or by GET /api/me upserting it
 -- documents: the user's library, metadata and processing state for every PDF they uploaded
