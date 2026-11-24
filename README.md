@@ -100,10 +100,11 @@ Qdrant chunk payloads hold `doc_id`, `chunk_id`, `page`, `account`, and `text`. 
 ## Layout
 
     backend/    FastAPI app and scripts
-    frontend/   React 18, Vite, and Cytoscape UI; served by nginx in Docker and by Netlify in deployment
+    frontend/   React 18, Vite, and Cytoscape UI, served by nginx in Docker
     supabase/   schema.sql
     corpus/     local test PDFs (git-ignored)
-    docker-compose.yaml, docker-compose.gpu.yaml, render.yaml, netlify.toml
+    site/       the static project website, deployed by Netlify
+    docker-compose.yaml, docker-compose.gpu.yaml, netlify.toml
 
 The backend is layered as routers, then services, then repositories:
 
@@ -132,7 +133,7 @@ Settings are read from the environment first, then from `ProjectCode/.env`, whic
 | `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` (default `graphrag_chunks`) | backend |
 | `OLLAMA_BASE_URL`, `OLLAMA_LLM_MODEL`, `OLLAMA_EMBED_MODEL` | backend, `ollama-pull` |
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_JWKS_URL`, `SUPABASE_STORAGE_BUCKET` | backend |
-| `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | frontend build |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | frontend build |
 
 The backend does not start without `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET`, `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `QDRANT_URL`, `OLLAMA_BASE_URL`, `OLLAMA_LLM_MODEL`, and `OLLAMA_EMBED_MODEL`.
 
@@ -271,10 +272,11 @@ npm run lint
 
 Work on a branch and open a pull request into `main`.
 
-## Deployment
+## Project website
 
-- **Backend:** Render (`render.yaml`), using Neo4j Aura and Qdrant Cloud. Secret keys are set in the Render dashboard.
-- **Frontend:** Netlify (`netlify.toml`, Node 24). Set `VITE_API_URL` to the Render URL, plus `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. Add the Netlify URL to `CORS_ORIGINS` on Render and to the Supabase redirect URLs.
+`site/` is the course project website: one static page with the team, the course, and links to the presentation video, this repository, and the project documents. Netlify publishes `site/` as it is, with no build step (`netlify.toml`). The page loads bio photos from `site/images/<first>-<last>.jpg` and shows the member's initials when a photo is missing. The documents are PDFs in `site/docs/`.
+
+The engine itself is not deployed. It runs locally with Docker Compose, as in Setup.
 
 ## Notes
 

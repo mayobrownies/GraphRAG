@@ -5,7 +5,7 @@ One JobManager runs ingestion jobs; on shutdown it stops them before the Supabas
 Set up logging and register the error handlers from errors.py
 CORS: allow only the origins in config (CORS_ORIGINS)
 Register the documents, groups and query routers under the /api prefix (nginx forwards /api/ to the backend)
-GET /health returns {"status": "ok"} for Render's health check (or which ever service we end up using)
+GET /health returns {"status": "ok"} so a client can check that the backend is up
 """
 
 import logging

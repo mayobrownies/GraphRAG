@@ -70,7 +70,6 @@ services:
       args:
         VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
         VITE_SUPABASE_PUBLISHABLE_KEY: ${VITE_SUPABASE_PUBLISHABLE_KEY}
-        VITE_API_URL: ""  # nginx forwards /api to the backend
     depends_on: [backend]
     ports: ["3000:80"]
 

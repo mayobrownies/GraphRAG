@@ -1,7 +1,7 @@
 """
 Load settings of env and hold tuning values (i.e. max upload size, chunk size/overlap, traversal hops, etc.)
 Other modules should read settings from here
-Values come from the environment first, then the repo-root .env (missing in Docker/Render, which is fine)
+Values come from the environment first, then the repo-root .env (missing in Docker, which is fine)
 Secrets and URLs default to None so the app and unit tests import without a .env; code that needs one checks it when used
 """
 
@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     log_level: str = "info"
-    # Comma-separated, as in .env and render.yaml; use cors_origin_list
+    # Comma-separated, as in .env; use cors_origin_list
     cors_origins: str = ""
 
     neo4j_uri: str | None = None

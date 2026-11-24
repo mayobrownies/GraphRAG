@@ -1,7 +1,5 @@
 import { supabase } from "./supabase";
 
-// Empty locally (Vite proxy or nginx forwards /api). Set to the Render URL for the Netlify build.
-const API_URL = import.meta.env.VITE_API_URL || "";
 // The Graph Explorer draws each paper's strongest links only. Matches NEIGHBORS_PER_SEED in
 // retrieval.py, so the map shows the same links retrieval can follow
 const LINKS_PER_PAPER = 2;
@@ -17,7 +15,7 @@ async function request(path, options = {}) {
     headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(options.json);
   }
-  const res = await fetch(`${API_URL}${path}`, { ...options, headers });
+  const res = await fetch(path, { ...options, headers });
   if (res.status === 204) return null;
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
