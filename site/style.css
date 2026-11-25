@@ -1,7 +1,7 @@
 :root {
   --ink: #111;
   --muted: #5f6368;
-  --paper: #f6f6f4;
+  --paper: #fff;
   --card: #fff;
   --edge: #e2e2de;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 14px rgba(0, 0, 0, 0.05);
@@ -73,21 +73,22 @@ ul { list-style: none; margin: 0; padding: 0; }
   align-items: center;
 }
 
-.team strong { margin-top: 0.6rem; font-weight: 600; }
+.team strong { margin-top: 0.45rem; font-weight: 600; }
 
 .role { color: var(--muted); font-size: 0.85rem; }
 
 .photo {
   position: relative;
-  width: clamp(64px, 10.5vh, 104px);
-  height: clamp(64px, 10.5vh, 104px);
-  border-radius: 50%;
+  width: clamp(72px, 11.5vh, 120px);
+  height: clamp(72px, 11.5vh, 120px);
+  border-radius: 0;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #e9e9e6;
-  box-shadow: 0 0 0 3px var(--card), var(--shadow);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow);
 }
 
 .photo::before { content: attr(data-initials); font-weight: 600; }
