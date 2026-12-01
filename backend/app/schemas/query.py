@@ -51,3 +51,12 @@ class AnswerResponse(BaseModel):
     no_context: bool
     sources: list[AnswerSource]
     graph: AnswerGraph
+
+
+class TimedAnswer(AnswerResponse):
+    latency_ms: int = Field(ge=0)
+
+
+class BenchmarkResponse(BaseModel):
+    standard: TimedAnswer
+    graph: TimedAnswer
