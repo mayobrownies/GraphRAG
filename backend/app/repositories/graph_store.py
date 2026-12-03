@@ -245,32 +245,46 @@ class GraphStore:
         return {"nodes": nodes, "edges": edges}
 
     async def traverse(self, account: str, doc_ids: list[str], entity_ids: list[str],
-                       hops: int = 2, limit: int = 20) -> list[dict]:
-        """Paths of 1 to hops relation edges from the seeds, those linking two papers first, then shortest first.
+                       hops: int = 2, limit: int = 20, per_branch: int = 5) -> list[dict]:
+        """Paths of 1 to hops relation edges from the seeds: those joining two seeds first, shortest first, then
+        those linking two papers. Each (seed, first hop) branch keeps at most per_branch paths.
         Every edge must come from a selected paper."""
         required_text(account, "account")
         docs = self._scope(doc_ids)
         seeds = self._scope(entity_ids, "entity_id")
         self._limit(limit)
+        self._limit(per_branch, "per_branch")
         if hops not in (1, 2) or type(hops) is not int:
             raise ValueError("hops must be 1 or 2")
         if not docs or not seeds:
             return []
-        # Only the validated hop count and the fixed relation types enter the template. Paths that link papers
-        # rank first: a seed such as BERT has over 20 one-hop paths inside its own paper, which crowded out
-        # "BERT uses Transformer, evaluated on WMT 2014" across the two papers
+        # Only the validated hop count and the fixed relation types enter the template. Paths joining two seeds
+        # rank first and shortest first, so "BERT uses Transformer" beats "BERT uses Adam; Transformer uses Adam"
+        # for a question naming both. A path through a seed is dropped: its two halves are paths of their own.
+        # A path joining two seeds is kept from one end only. Paths that link papers rank next: a seed such as
+        # BERT has over 20 one-hop paths inside its own paper. The branch cap stops one hub taking every slot:
+        # by name order alone all 20 paths were "BERT uses Adam; ...", none via Transformer
+        rank = ("ends DESC, CASE WHEN ends THEN length(p) ELSE 0 END, papers DESC, length(p),"
+                " [n IN nodes(p) | n.key], [r IN relationships(p) | r.chunk_id]")
         return await self._read(f"""
-            MATCH p=(seed:KGEntity {{account:$account}})-[:{RELATION_TYPES}*1..{hops}]-(:KGEntity)
+            MATCH p=(seed:KGEntity {{account:$account}})-[:{RELATION_TYPES}*1..{hops}]-(reached:KGEntity)
             WHERE seed.entity_id IN $seeds
                 AND all(r IN relationships(p) WHERE r.account=$account AND r.doc_id IN $doc_ids)
                 AND all(n IN nodes(p) WHERE single(m IN nodes(p) WHERE m=n))
-            WITH p, size(reduce(papers = [], r IN relationships(p) |
-                CASE WHEN r.doc_id IN papers THEN papers ELSE papers + r.doc_id END)) AS papers
-            ORDER BY papers DESC, length(p), [n IN nodes(p) | n.key], [r IN relationships(p) | r.chunk_id] LIMIT $limit
+                AND none(n IN nodes(p)[1..-1] WHERE n.entity_id IN $seeds)
+                AND NOT (reached.entity_id IN $seeds AND reached.entity_id < seed.entity_id)
+            WITH p, seed, nodes(p)[1] AS first, reached.entity_id IN $seeds AS ends,
+                size(reduce(papers = [], r IN relationships(p) |
+                    CASE WHEN r.doc_id IN papers THEN papers ELSE papers + r.doc_id END)) AS papers
+            ORDER BY {rank}
+            WITH seed, first, collect({{p:p, ends:ends, papers:papers}})[..$per_branch] AS kept
+            UNWIND kept AS k
+            WITH k.p AS p, k.ends AS ends, k.papers AS papers
+            ORDER BY {rank} LIMIT $limit
             RETURN [n IN nodes(p) | {{id:n.entity_id, name:n.name, type:n.type}}] AS nodes,
                 [r IN relationships(p) | {{source:startNode(r).entity_id, target:endNode(r).entity_id,
                     relation:toLower(type(r)), doc_id:r.doc_id, chunk_id:r.chunk_id, page:r.page}}] AS rels
-        """, account=account, doc_ids=docs, seeds=seeds, limit=limit)
+        """, account=account, doc_ids=docs, seeds=seeds, limit=limit, per_branch=per_branch)
 
     async def entities_named(self, account: str, doc_ids: list[str], question: str, limit: int = 50) -> list[dict]:
         """Entities of the selected papers whose names share a word with the question, from the full-text index."""

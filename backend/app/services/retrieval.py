@@ -18,7 +18,8 @@ from app.schemas.query import AnswerResponse
 from app.services.generation import MAX_PASSAGES, MAX_QUESTION_CHARS, GraphHop, RetrievedPassage, generate_answer
 
 SEED_CHUNKS = 3
-MAX_PATHS = 20
+# The vector score below picks which walked chunks are used, so walk widely
+MAX_PATHS = 60
 GRAPH_PASSAGE_SLOTS = 2
 # A chunk found through the graph is used only if its score for the question is within this much cosine
 # similarity of the weakest direct chunk, so the graph adds near misses, never
@@ -73,16 +74,21 @@ class Retrieval:
             seeds = await self._seeds(account, doc_ids, question, direct)
             for path in await self.graph.traverse(account, doc_ids, seeds, hops=2, limit=MAX_PATHS):
                 hop = GraphHop.model_validate(path)
-                # Paths come ranked, those linking papers first, so each chunk keeps the best path that reached it
+                # Paths come ranked, those joining two seeds or linking papers first, so each chunk keeps the
+                # best path that reached it
                 # A chunk's path ends at the chunk's own edge; hops past it didn't lead to the chunk
                 for i, rel in enumerate(hop.rels):
                     via.setdefault((rel.doc_id, rel.chunk_id), GraphHop(nodes=hop.nodes[: i + 2], rels=hop.rels[: i + 1]))
             if via:
-                # Rank the chunks behind the walked edges by the question, and keep the best for the graph slots
+                # Rank the walked chunks the vector search missed by the question, and keep the best for the
+                # graph slots. Direct hits are left out: they scored highest, so they took both slots and the
+                # graph added nothing
+                found = {(hit.doc_id, hit.chunk_id) for hit in direct}
                 floor = min(hit.score for hit in direct) - GRAPH_SCORE_MARGIN
                 linked = [
                     hit for hit in _usable_hits(await self.vectors.search(
-                        query_vector, account, doc_ids, GRAPH_PASSAGE_SLOTS, chunk_ids=[chunk for _, chunk in via],
+                        query_vector, account, doc_ids, GRAPH_PASSAGE_SLOTS,
+                        chunk_ids=[chunk for doc, chunk in via if (doc, chunk) not in found],
                     ), set(doc_ids))
                     if hit.score >= floor
                 ]
@@ -93,8 +99,8 @@ class Retrieval:
         names = {doc.id: doc.name for doc in documents if doc is not None and doc.status == DocumentStatus.READY}
         direct_passages = []
         graph_passages = []
-        # A graph chunk that the vector search also found moves to a graph slot. Every passage the walk
-        # reached carries its path, including vector hits in their own place, so a cited one shows its path
+        # Every passage the walk reached carries its path, including vector hits, so a cited one shows its
+        # path; only chunks the graph brought in count as graph sources
         seen = set()
         for hit, origin in [(hit, "graph") for hit in linked] + [(hit, "vector") for hit in direct]:
             key = (hit.doc_id, hit.chunk_id)
@@ -102,7 +108,7 @@ class Retrieval:
                 continue
             (graph_passages if origin == "graph" else direct_passages).append(RetrievedPassage(
                 doc_id=hit.doc_id, doc_name=names[hit.doc_id], chunk_id=hit.chunk_id,
-                page=hit.page, text=hit.text, via=via.get(key),
+                page=hit.page, text=hit.text, via=via.get(key), origin=origin,
             ))
             seen.add(key)
         # Reserve space for graph discoveries or a full vector result would
