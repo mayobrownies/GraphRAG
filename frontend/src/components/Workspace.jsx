@@ -3,6 +3,35 @@ import { api } from "../api";
 import Answer, { openSource } from "./Answer.jsx";
 import { InlineConfirm } from "./Inline.jsx";
 
+// A modal confirmation stays outside table layout, even for long paper names.
+function DeletePaperDialog({ doc, onConfirm, onCancel }) {
+  const dialogRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  async function confirm() {
+    setBusy(true);
+    try { await onConfirm(); } finally { setBusy(false); }
+  }
+
+  return (
+    <dialog ref={dialogRef} className="delete-dialog" aria-labelledby="delete-title"
+            onCancel={(e) => { e.preventDefault(); if (!busy) onCancel(); }}>
+      <h2 id="delete-title">Delete paper?</h2>
+      <p>Delete "{doc.name}" from your library and every group?</p>
+      <div className="row">
+        <button className="link" autoFocus disabled={busy} onClick={onCancel}>Cancel</button>
+        <button className="danger small" disabled={busy} onClick={confirm}>{busy ? "Deleting..." : "Delete"}</button>
+      </div>
+    </dialog>
+  );
+}
+
 /**
  * Workspace tab: upload PDFs to the library and ask questions over the active group.
  *
@@ -32,7 +61,8 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
   const setQuestion = (text) => setQa((s) => ({ ...s, question: text }));
   const [duplicates, setDuplicates] = useState([]); // files the server already has, each waiting for "Replace" or "Cancel"
   const [uploading, setUploading] = useState("");   // progress line while a batch of files is uploading
-  const [deletingId, setDeletingId] = useState(null); // the row showing its inline delete confirmation
+  const [deletingId, setDeletingId] = useState(null);
+  const deletingDoc = docs.find((d) => d.id === deletingId);
 
   // Re-fetch the library from the backend and store it in App's state.
   // Any failure is shown in the upload bar instead of crashing the page.
@@ -95,7 +125,7 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
     nextDuplicate();
   }
 
-  // Delete a paper from the library once its row's inline confirmation is accepted. The server
+  // Delete a paper from the library once the confirmation is accepted. The server
   // also drops it from every group, so groups are re-fetched too, otherwise the Graph Explorer
   // would still count it as a member.
   async function remove(d) {
@@ -178,15 +208,8 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
                     {d.status === "failed" && <div className="err">{d.error}</div>}
                   </td>
                   <td>
-                    {deletingId === d.id ? (
-                      <InlineConfirm message="Delete from your library and every group?" confirmLabel="Delete"
-                                     onConfirm={() => remove(d)} onCancel={() => setDeletingId(null)} />
-                    ) : (
-                      <>
-                        {d.status === "failed" && <button className="link" onClick={() => api.retry(d.id).then(refresh)}>Retry</button>}
-                        <button className="link" onClick={() => setDeletingId(d.id)}>Delete</button>
-                      </>
-                    )}
+                    {d.status === "failed" && <button className="link" onClick={() => api.retry(d.id).then(refresh)}>Retry</button>}
+                    <button className="link" onClick={() => setDeletingId(d.id)}>Delete</button>
                   </td>
                 </tr>
               ))}
@@ -195,6 +218,11 @@ export default function Workspace({ docs, setDocs, groups, activeGroup, setActiv
           {docs.length === 0 && <p className="muted">Your library is empty. Upload PDFs above.</p>}
         </div>
       </section>
+
+      {deletingDoc && (
+        <DeletePaperDialog key={deletingDoc.id} doc={deletingDoc}
+                           onConfirm={() => remove(deletingDoc)} onCancel={() => setDeletingId(null)} />
+      )}
 
       {/* 3. Answer pane: only present once a question has been asked; scrolls on its own */}
       {showAnswerPane && (

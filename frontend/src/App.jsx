@@ -55,7 +55,7 @@ export default function App() {
   // Save a custom username (3 to 30 chars, validated by the backend) from the header's inline field.
   // A rejected name is shown in the red banner under the header and the field stays open.
   async function saveUsername(name) {
-    try { await api.setUsername(name); setMe({ ...me, username: name }); setNameError(""); setEditingName(false); }
+    try { setMe(await api.setUsername(name)); setNameError(""); setEditingName(false); }
     catch (e) { setNameError(e.message); }
   }
 
