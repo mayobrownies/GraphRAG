@@ -8,7 +8,9 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from app.models import Models
-from app.schemas.query import AnswerGraph, AnswerResponse, AnswerSource, EntityEdge, EntityNode, EntityPath, Support
+from app.schemas.query import (
+    AnswerGraph, AnswerResponse, AnswerSource, EntityEdge, EntityNode, EntityPath, SourceOrigin, Support,
+)
 
 MAX_QUESTION_CHARS = 2_000
 MAX_PASSAGES = 8
@@ -45,7 +47,10 @@ class GraphHop(BaseModel):
 
 
 class RetrievedPassage(BaseModel):
-    """A chunk from an authorized, ready paper; ranked before generation."""
+    """A chunk from an authorized, ready paper; ranked before generation.
+
+    origin is "graph" only when the graph walk brought the chunk in; a vector hit the walk also reached keeps
+    "vector" but carries the path in via."""
 
     doc_id: str
     doc_name: str
@@ -53,6 +58,7 @@ class RetrievedPassage(BaseModel):
     page: int = Field(ge=1)
     text: str
     via: GraphHop | None = None
+    origin: SourceOrigin = "vector"
 
 
 class _Claim(BaseModel):
@@ -179,7 +185,7 @@ async def generate_answer(
         sources=[
             AnswerSource(
                 chunk_id=p.chunk_id, doc_id=p.doc_id, doc_name=p.doc_name, page=p.page,
-                origin="graph" if p.via else "vector", snippet=p.text,
+                origin=p.origin, snippet=p.text,
             )
             for p in used
         ],
